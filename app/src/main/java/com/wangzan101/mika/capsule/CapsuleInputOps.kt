@@ -137,6 +137,7 @@ internal fun CapsuleController.deliver(c: CardView, kind: CardInputKind, shot: C
  * 扇形的「问这一屏」给了 [into]:就是那张聊天卡片(有任务在进行时是新对话,见 [launchTarget]),不再按 [CapsuleCards.of] 挑。
  */
 internal fun CapsuleController.previewScreen(into: CardView.Chat? = null) {
+    Log.i(TAG, "gesture=double-tap-screen")
     val v = view ?: return
     if (capturing) return
     scope.launch {
@@ -158,6 +159,7 @@ internal fun CapsuleController.previewScreen(into: CardView.Chat? = null) {
 
 /** 卡片里的截屏按钮:截下来挂在输入框上面,补不补一句都行。 */
 internal fun CapsuleController.captureForCard() {
+    Log.i(TAG, "gesture=camera-click")
     if (capturing) return
     scope.launch {
         val shot = captureScreen() ?: return@launch
