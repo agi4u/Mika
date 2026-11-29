@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,6 +33,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -49,15 +51,14 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
@@ -75,6 +76,7 @@ import com.wangzan101.mika.R
 import com.wangzan101.mika.i18n.tr
 import com.wangzan101.mika.ui.theme.MikaIcons
 import com.wangzan101.mika.ui.theme.MikaShapes
+import com.wangzan101.mika.ui.theme.MikaSize
 import com.wangzan101.mika.ui.theme.MikaTheme
 import com.wangzan101.mika.ui.theme.MikaType
 
@@ -109,12 +111,11 @@ internal fun RegionCaptureOverlay(
     onRotated: () -> Unit,
     onIme: (Boolean) -> Unit,
 ) {
-    val image = remember(bitmap) { bitmap.asImageBitmap() }
     val initial = remember(bitmap.width, bitmap.height) { RegionFlow.start(bitmap.width, bitmap.height) }
     var flow by remember(bitmap.width, bitmap.height) { mutableStateOf(initial) }
     val holder = remember(bitmap.width, bitmap.height) { FlowHolder(initial) }
+    val clock = remember(bitmap.width, bitmap.height) { HintClock() }
     var closed by remember { mutableStateOf(false) }
-    var elapsed by remember(bitmap.width, bitmap.height) { mutableLongStateOf(0L) }
     val sizes = remember(bitmap.width, bitmap.height) { SizeHolder() }
     var base by remember { mutableStateOf<IntArray?>(null) }
     val density = LocalDensity.current
@@ -145,7 +146,7 @@ internal fun RegionCaptureOverlay(
             if (width <= 0 || height <= 0) continue
             if (started == 0L) started = now
             val ms = (now - started) / 1_000_000
-            elapsed = ms
+            clock.elapsed = ms
             val current = holder.flow
             if (current.stage != RegionStage.Hint) break
             val next = current.afterHintClock(ms, width, height)
@@ -181,10 +182,9 @@ internal fun RegionCaptureOverlay(
         }.semantics { contentDescription = RegionCopy.frozen; role = Role.Image },
     ) {
         FrozenFrame(
-            image = image,
             bitmap = bitmap,
             flow = flow,
-            elapsed = elapsed,
+            clock = clock,
             insetTopPx = insetTopPx,
             onFlow = { if (!closed) publish(it) },
         )
@@ -200,8 +200,12 @@ internal fun RegionCaptureOverlay(
             )
         }
         val showBar = flow.chrome != RegionChrome.None
-        val enter = if (reduceMotion) fadeIn(snap()) else slideInVertically(tween(280)) { it } + fadeIn(tween(180))
-        val exit = if (reduceMotion) fadeOut(snap()) else slideOutVertically(tween(180)) { it }
+        val enter = remember(reduceMotion) {
+            if (reduceMotion) fadeIn(snap()) else slideInVertically(tween(280)) { it } + fadeIn(tween(180))
+        }
+        val exit = remember(reduceMotion) {
+            if (reduceMotion) fadeOut(snap()) else slideOutVertically(tween(180)) { it }
+        }
         AnimatedVisibility(
             visible = showBar,
             modifier = Modifier.align(Alignment.BottomCenter),
@@ -229,15 +233,50 @@ private class FlowHolder(var flow: RegionFlow)
 
 private class SizeHolder(var width: Int = 0, var height: Int = 0)
 
+/** 示例时钟。只有读到 [elapsed] 的蒙层会跟着刷新，冻结帧不订阅它。 */
+private class HintClock {
+    var elapsed by mutableLongStateOf(0L)
+}
+
+/** 稳定引用：拖动时父组合会重组，但这张图的参数没变，绘制会被跳过。 */
+@Stable
+private class FrozenPhoto(val bitmap: Bitmap)
+
 @Composable
 private fun FrozenFrame(
-    image: ImageBitmap,
     bitmap: Bitmap,
     flow: RegionFlow,
-    elapsed: Long,
+    clock: HintClock,
     insetTopPx: Int,
     onFlow: (RegionFlow) -> Unit,
 ) {
+    val photo = remember(bitmap) { FrozenPhoto(bitmap) }
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        FrozenStill(photo)
+        ShadeCanvas(bitmap = bitmap, flow = flow, clock = clock, insetTopPx = insetTopPx, onFlow = onFlow)
+    }
+}
+
+@Composable
+private fun FrozenStill(photo: FrozenPhoto) {
+    val image = remember(photo.bitmap) { photo.bitmap.asImageBitmap() }
+    Image(
+        bitmap = image,
+        contentDescription = null,
+        modifier = Modifier.fillMaxSize().graphicsLayer(),
+        contentScale = ContentScale.Fit,
+    )
+}
+
+@Composable
+private fun ShadeCanvas(
+    bitmap: Bitmap,
+    flow: RegionFlow,
+    clock: HintClock,
+    insetTopPx: Int,
+    onFlow: (RegionFlow) -> Unit,
+) {
+    val elapsed = clock.elapsed
     val holder = remember(bitmap.width, bitmap.height) { FlowHolder(flow) }
     holder.flow = flow
     val report = rememberUpdatedState(onFlow)
@@ -269,18 +308,11 @@ private fun FrozenFrame(
         if (bitmap.isRecycled) return@Canvas
         val map = FrameMap.of(size.width.toInt(), size.height.toInt(), bitmap.width, bitmap.height)
         val hint = holder.flow.hintFrame(elapsed, size.width.toInt(), size.height.toInt())
-        drawRect(Color.Black)
-        drawMapped(image, map)
-        val dimTop = insetTopPx.toFloat().coerceIn(0f, size.height)
-        drawRect(
-            Color(0xFF141414).copy(alpha = 0.48f),
-            topLeft = Offset(0f, dimTop),
-            size = Size(size.width, (size.height - dimTop).coerceAtLeast(0f)),
-        )
         val selection = holder.flow.model.selection
-        if (selection != null && hint == null) {
-            val view = map.viewRectOf(selection)
-            clipRect(view.l, view.t, view.r, view.b) { drawMapped(image, map) }
+        val hole = if (selection != null && hint == null) map.viewRectOf(selection) else null
+        val dim = Color(0xFF141414).copy(alpha = 0.48f)
+        dimBands(size.width, size.height, insetTopPx.toFloat(), hole).forEach { band ->
+            drawRect(dim, topLeft = Offset(band.l, band.t), size = Size(band.r - band.l, band.b - band.t))
         }
         holder.flow.model.marks.forEach { drawMark(map, it) }
         holder.flow.previewMosaic()?.let { drawMosaic(map, it) }
@@ -308,13 +340,6 @@ private fun DrawScope.drawMark(map: FrameMap, mark: RegionMark) {
         is RegionMark.Arrow -> drawArrow(map, mark)
         is RegionMark.Label -> drawLabel(map, mark)
     }
-}
-
-private fun DrawScope.drawMapped(image: ImageBitmap, map: FrameMap) {
-    val w = map.contentW.toInt()
-    val h = map.contentH.toInt()
-    if (w <= 0 || h <= 0) return
-    drawImage(image, dstOffset = androidx.compose.ui.unit.IntOffset(map.originX.toInt(), map.originY.toInt()), dstSize = androidx.compose.ui.unit.IntSize(w, h))
 }
 
 private fun DrawScope.drawSelection(view: ViewRect, handles: Boolean, alpha: Float) {
@@ -356,7 +381,7 @@ private fun DrawScope.drawSelection(view: ViewRect, handles: Boolean, alpha: Flo
 
 private fun DrawScope.drawMosaic(map: FrameMap, rect: PxRect) {
     val view = map.viewRectOf(rect)
-    val block = (mosaicBlock(rect.width, rect.height) * map.scale).coerceAtLeast(1f)
+    val block = (mosaicBlock(rect.width, rect.height) * map.scale).coerceAtLeast(16.dp.toPx())
     var y = view.t
     var row = 0
     while (y < view.b) {
@@ -429,7 +454,7 @@ private fun CancelKey(modifier: Modifier, onClick: () -> Unit) {
             .semantics { contentDescription = RegionCopy.cancel },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(MikaIcons.Close, null, Modifier.size(16.dp), tint = Color(0xFF222222))
+        Icon(MikaIcons.Close, null, Modifier.size(MikaSize.TileIcon), tint = Color(0xFF222222))
     }
 }
 
@@ -452,7 +477,7 @@ private fun RegionBar(
             RoundTool(RegionCopy.redraw, "region-redraw", MikaIcons.Refresh, on = false, primary = false, onClick = onRedraw)
             RoundTool(RegionCopy.edit, "region-edit", MikaIcons.Edit, on = false, primary = false, onClick = onEdit)
         } else {
-            RoundTool(RegionCopy.mosaic, "region-mosaic", MikaIcons.Mosaic, on = flow.tool == RegionTool.Mosaic, primary = false) {
+            RoundTool(RegionCopy.mosaic, "region-mosaic", MikaIcons.Apps, on = flow.tool == RegionTool.Mosaic, primary = false) {
                 onTool(RegionTool.Mosaic)
             }
             MarkTool(flow, onToggleMark, onTool)
@@ -502,7 +527,7 @@ private fun PopItem(label: String, tag: String, icon: androidx.compose.ui.graphi
                 .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, null, Modifier.size(20.dp), tint = Color.White)
+            Icon(icon, null, Modifier.size(MikaSize.TileIcon), tint = Color.White)
         }
         Text(label, style = MikaType.Caption, color = Color.White, maxLines = 1)
     }
@@ -531,7 +556,7 @@ private fun RoundTool(
                 .border(1.dp, if (filled) Color.White else Color.White.copy(alpha = 0.28f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, null, Modifier.size(22.dp), tint = if (filled) Color(0xFF111111) else Color.White)
+            Icon(icon, null, Modifier.size(MikaSize.Icon), tint = if (filled) Color(0xFF111111) else Color.White)
         }
         Text(label, color = Color.White, fontSize = 12.sp, maxLines = 1)
     }

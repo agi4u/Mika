@@ -33,7 +33,6 @@ import com.wangzan101.mika.ui.theme.MikaTheme
 import com.wangzan101.mika.ui.theme.animationsOff
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -49,7 +48,6 @@ internal fun CapsuleController.startRegionCapture() {
         var conceal: OverlayConceal? = null
         var bitmap: Bitmap? = null
         var reopen = false
-        var ocr: kotlinx.coroutines.Deferred<List<VisibleTextLine>?>? = null
         try {
             val fresh = takeFreshShot(keepHidden = true)
             if (fresh != null) {
@@ -69,10 +67,6 @@ internal fun CapsuleController.startRegionCapture() {
                             val screenH = fresh.area.height.takeIf { it > 0 } ?: bmp.height
                             Log.i(TAG, "region-bitmap ${bmp.width}x${bmp.height} area=${screenW}x${screenH} inset=${fresh.area.insetLeft},${fresh.area.insetTop},${fresh.area.insetRight},${fresh.area.insetBottom}")
                             val snap = fresh.read?.let { MainScreenCapture.snapshot(it, screenW, screenH) }
-                            if (snap != null && UserScreenText.needsOcr(snap)) {
-                                val copy = runCatching { bmp.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
-                                if (copy != null) ocr = async(Dispatchers.Default) { readOcr(copy) }
-                            }
                             val edit = editRegion(bmp, fresh.area.insetTop, fresh.area.insetBottom)
                             val crop = edit?.crop
                             val delivery = regionDelivery(edit)
@@ -90,8 +84,8 @@ internal fun CapsuleController.startRegionCapture() {
                                 restoreRegionInput(snapshot, null)
                                 reopen = snapshot.open && expanded
                             } else {
-                                val recognized = ocr?.await()
-                                ocr = null
+                                // 识别放到完成之后。框选过程中不拷整图、不做 OCR。
+                                val recognized = if (snap != null && UserScreenText.needsOcr(snap)) recognizeRegion(bmp) else null
                                 val spans = spansOf(
                                     fresh.read?.entries?.map { it.element }.orEmpty(),
                                     screenW, screenH, recognized, bmp.width, bmp.height,
@@ -108,7 +102,6 @@ internal fun CapsuleController.startRegionCapture() {
                 }
             }
         } finally {
-            ocr?.cancel()
             bitmap?.let { if (!it.isRecycled) it.recycle() }
             conceal?.restore()
             capturing = false
@@ -136,6 +129,11 @@ private fun CapsuleController.attachBlocked(snapshot: CardInputUi, fresh: FreshS
     inputUi = snapshot.copy(open = false, screen = PendingScreen(shot, null))
     flash++
     wake()
+}
+
+private suspend fun recognizeRegion(bmp: Bitmap): List<VisibleTextLine>? = withContext(Dispatchers.Default) {
+    val copy = runCatching { bmp.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: return@withContext null
+    readOcr(copy)
 }
 
 private suspend fun readOcr(copy: Bitmap): List<VisibleTextLine>? = try {

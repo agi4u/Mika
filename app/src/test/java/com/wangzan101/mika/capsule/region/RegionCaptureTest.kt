@@ -366,6 +366,25 @@ class RegionCaptureTest {
         assertFalse(strokeHits(PxRect(0, 0, 1, 1), stroke, radius = 1f))
     }
 
+    @Test fun dimLeavesTheStatusBarAndTheSelectionUndimmed() {
+        val full = dimBands(100f, 200f, insetTop = 20f, hole = null)
+        assertEquals(listOf(DimBand(0f, 20f, 100f, 200f)), full)
+
+        val hole = ViewRect(30f, 40f, 70f, 120f)
+        val bands = dimBands(100f, 200f, insetTop = 20f, hole = hole)
+        assertEquals(
+            listOf(
+                DimBand(0f, 20f, 100f, 40f),
+                DimBand(0f, 40f, 30f, 120f),
+                DimBand(70f, 40f, 100f, 120f),
+                DimBand(0f, 120f, 100f, 200f),
+            ),
+            bands,
+        )
+        assertTrue(bands.none { it.t < 20f })
+        assertFalse(bands.any { 50f in it.l..it.r && 80f in it.t..it.b })
+    }
+
     @Test fun normRoundTripStaysOnTheSamePixelBand() {
         val size = 1080
         val px = 540

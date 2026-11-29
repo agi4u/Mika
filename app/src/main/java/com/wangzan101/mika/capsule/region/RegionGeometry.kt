@@ -93,6 +93,33 @@ internal data class FrameMap(
 
 internal data class ViewRect(val l: Float, val t: Float, val r: Float, val b: Float)
 
+/** 压暗蒙层的一块。选区是洞，状态栏以上不压暗。不包含截图像素。 */
+internal data class DimBand(val l: Float, val t: Float, val r: Float, val b: Float)
+
+/**
+ * 蒙层只画这几块矩形，底下的冻结帧不用跟着重画。
+ * 没有选区时从状态栏下沿铺满；有选区时绕开洞，并且不盖住 [insetTop] 以上。
+ */
+internal fun dimBands(viewW: Float, viewH: Float, insetTop: Float, hole: ViewRect?): List<DimBand> {
+    if (viewW <= 0f || viewH <= 0f) return emptyList()
+    val top = insetTop.coerceIn(0f, viewH)
+    fun band(l: Float, t: Float, r: Float, b: Float) = if (r > l && b > t) DimBand(l, t, r, b) else null
+    val holeL = hole?.l?.coerceIn(0f, viewW)
+    val holeR = hole?.r?.coerceIn(0f, viewW)
+    val holeT = hole?.t?.coerceIn(0f, viewH)
+    val holeB = hole?.b?.coerceIn(0f, viewH)
+    if (holeL == null || holeR == null || holeT == null || holeB == null || holeR <= holeL || holeB <= holeT) {
+        return listOfNotNull(band(0f, top, viewW, viewH))
+    }
+    val rowTop = max(holeT, top)
+    return listOfNotNull(
+        band(0f, top, viewW, rowTop),
+        if (holeB > rowTop) band(0f, rowTop, holeL, holeB) else null,
+        if (holeB > rowTop) band(holeR, rowTop, viewW, holeB) else null,
+        band(0f, max(holeB, top), viewW, viewH),
+    )
+}
+
 /** 视图宽高比相对一开始变了这么多,就当成转了屏:旧的冻结帧对不上,这次取消。 */
 internal fun aspectShift(w1: Int, h1: Int, w2: Int, h2: Int): Boolean {
     if (minOf(w1, h1, w2, h2) <= 0) return false
