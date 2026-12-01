@@ -207,13 +207,13 @@
     <string name="screen_send">지금 화면을 Mika에게 보내기</string>
     <string name="region_capture_action">영역 캡처</string>
     <string name="region_capture_cancel">취소</string>
+    <string name="region_capture_undo">실행 취소</string>
     <string name="region_capture_done">완료</string>
     <string name="region_capture_redraw">다시 그리기</string>
     <string name="region_capture_edit">편집</string>
     <string name="region_capture_mosaic">모자이크</string>
     <string name="region_capture_mark">표시</string>
     <string name="region_capture_box">상자</string>
-    <string name="region_capture_smear">칠하기</string>
     <string name="region_capture_arrow">화살표</string>
     <string name="region_capture_text">텍스트</string>
     <string name="region_capture_text_hint">텍스트 입력</string>

@@ -207,13 +207,13 @@
     <string name="screen_send">把此刻的屏幕发给 Mika</string>
     <string name="region_capture_action">区域截图</string>
     <string name="region_capture_cancel">取消</string>
+    <string name="region_capture_undo">撤销</string>
     <string name="region_capture_done">完成</string>
     <string name="region_capture_redraw">重画</string>
     <string name="region_capture_edit">编辑</string>
     <string name="region_capture_mosaic">马赛克</string>
     <string name="region_capture_mark">标记</string>
     <string name="region_capture_box">框选</string>
-    <string name="region_capture_smear">涂抹</string>
     <string name="region_capture_arrow">箭头</string>
     <string name="region_capture_text">文字</string>
     <string name="region_capture_text_hint">输入文字</string>

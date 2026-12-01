@@ -188,13 +188,13 @@
     <string name="screen_send">ارسال صفحهٔ فعلی شما به میکا</string>
     <string name="region_capture_action">گرفتن یک ناحیه</string>
     <string name="region_capture_cancel">لغو</string>
+    <string name="region_capture_undo">واگرد</string>
     <string name="region_capture_done">تمام</string>
     <string name="region_capture_redraw">دوباره</string>
     <string name="region_capture_edit">ویرایش</string>
     <string name="region_capture_mosaic">موزاییک</string>
     <string name="region_capture_mark">علامت</string>
     <string name="region_capture_box">کادر</string>
-    <string name="region_capture_smear">قلم‌مو</string>
     <string name="region_capture_arrow">پیکان</string>
     <string name="region_capture_text">متن</string>
     <string name="region_capture_text_hint">متن را بنویسید</string>

@@ -207,13 +207,13 @@
     <string name="screen_send">今の画面を Mika に送る</string>
     <string name="region_capture_action">範囲を切り取る</string>
     <string name="region_capture_cancel">キャンセル</string>
+    <string name="region_capture_undo">取り消す</string>
     <string name="region_capture_done">完了</string>
     <string name="region_capture_redraw">やり直す</string>
     <string name="region_capture_edit">編集</string>
     <string name="region_capture_mosaic">モザイク</string>
     <string name="region_capture_mark">マーク</string>
     <string name="region_capture_box">枠</string>
-    <string name="region_capture_smear">塗り</string>
     <string name="region_capture_arrow">矢印</string>
     <string name="region_capture_text">文字</string>
     <string name="region_capture_text_hint">文字を入力</string>

@@ -299,6 +299,8 @@ object MikaIcons {
     val Arrow = stroke("arrow", "M6 18 L18 6", "M10.5 6 H18 V13.5")
     /** 区域截图:文字。 */
     val Letter = stroke("letter", "M5.5 6 h13", "M12 6 v13", "M8.5 19 h7")
+    /** 区域截图:撤销上一步。 */
+    val Undo = stroke("undo", "M4.5 10 h10.5 a5 5 0 1 1 0 10 H8", "M8 6 L4 10 l4 4")
     /** 实心:感叹号。 */
     val Exclaim = filled(
         "exclaim", "M12 4.5 a1.5 1.5 0 0 1 1.5 1.5 v7.5 a1.5 1.5 0 0 1 -3 0 V6 A1.5 1.5 0 0 1 12 4.5 z",

@@ -87,8 +87,11 @@ internal data class HintFrame(
     val fingerY: Float,
 )
 
-/** 马赛克是一级打码。框选、涂抹、箭头是「标记」里的三种,框选只在已有选区上画矩形。 */
+/** 马赛克是一级打码。标记里是框选和箭头;框选只在已经裁好的图上画矩形。涂抹不再提供。 */
 internal enum class RegionTool { Mosaic, Box, Smear, Arrow, Text }
+
+/** 标记上弹框里的工具。没有涂抹。 */
+internal val editorMarkTools = listOf(RegionTool.Box, RegionTool.Arrow)
 
 internal enum class RegionStage { Hint, Idle, Dragging, Selected, Editing }
 
@@ -225,8 +228,31 @@ internal data class RegionFlow(
         model = model.copy(selection = null, marks = emptyList(), drag = null, textAt = null),
     )
 
+    /** 离开冻结全屏,只编辑这一块选区。这次编辑从空标注开始,默认马赛克。 */
     fun edit(): RegionFlow =
-        if (stage == RegionStage.Selected || stage == RegionStage.Editing) copy(stage = RegionStage.Editing, markMenu = false) else this
+        if (stage != RegionStage.Selected && stage != RegionStage.Editing) this
+        else copy(
+            stage = RegionStage.Editing,
+            tool = RegionTool.Mosaic,
+            markMenu = false,
+            model = if (stage == RegionStage.Editing) model else model.copy(marks = emptyList(), drag = null, textAt = null),
+        )
+
+    /** 丢掉这次编辑的标注,回到框选结果。不退出区域截图,也不重播示例。 */
+    fun discardEdit(): RegionFlow =
+        if (stage != RegionStage.Editing) this
+        else copy(
+            stage = RegionStage.Selected,
+            tool = null,
+            markMenu = false,
+            model = model.copy(marks = emptyList(), drag = null, textAt = null),
+        )
+
+    /** 撤回最后一步已完成的标注。没有可撤的就不动。 */
+    fun undo(): RegionFlow {
+        if (stage != RegionStage.Editing || model.marks.isEmpty()) return this
+        return copy(markMenu = false, model = model.copy(marks = model.marks.dropLast(1), drag = null, textAt = null))
+    }
 
     fun toggleMarkMenu(): RegionFlow =
         if (stage != RegionStage.Editing) this else copy(markMenu = !markMenu)

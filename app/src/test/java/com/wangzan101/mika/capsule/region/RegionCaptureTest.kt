@@ -209,21 +209,91 @@ class RegionCaptureTest {
         assertEquals(RegionTool.Mosaic, flow.tool)
         flow = flow.pointerDown(map, 50f, 50f, 12f)
         flow = flow.pointerMove(map, 80f, 90f)
+        assertEquals(1, flow.model.marks.size)
+        assertNotNull(flow.previewMosaic())
         flow = flow.pointerUp(map)
-        flow = flow.pick(RegionTool.Smear)
-        flow = flow.pointerDown(map, 12f, 60f, 12f)
-        flow = flow.pointerMove(map, 70f, 60f)
-        flow = flow.pointerUp(map)
+        assertNull(flow.previewMosaic())
         flow = flow.pick(RegionTool.Arrow)
         flow = flow.pointerDown(map, 12f, 12f, 12f)
         flow = flow.pointerMove(map, 60f, 70f)
         flow = flow.pointerUp(map)
-        assertEquals(4, flow.model.marks.size)
+        assertEquals(3, flow.model.marks.size)
         assertTrue(flow.model.marks[0] is RegionMark.Box)
         assertTrue(flow.model.marks[1] is RegionMark.Mosaic)
-        assertTrue(flow.model.marks[2] is RegionMark.Smear)
-        assertTrue(flow.model.marks[3] is RegionMark.Arrow)
+        assertTrue(flow.model.marks[2] is RegionMark.Arrow)
+        assertTrue(flow.model.marks.all { mark ->
+            val rect = when (mark) {
+                is RegionMark.Box -> mark.rect
+                is RegionMark.Mosaic -> mark.rect
+                is RegionMark.Arrow -> PxRect(
+                    minOf(mark.x1, mark.x2).toInt(), minOf(mark.y1, mark.y2).toInt(),
+                    maxOf(mark.x1, mark.x2).toInt() + 1, maxOf(mark.y1, mark.y2).toInt() + 1,
+                )
+                else -> return@all false
+            }
+            PxRect(0, 0, 100, 100).contains(rect, tolerance = 2)
+        })
+        assertEquals(listOf(RegionTool.Box, RegionTool.Arrow), editorMarkTools)
+        assertFalse(editorMarkTools.contains(RegionTool.Smear))
         assertEquals(PxRect(0, 0, 100, 100), confirmedCrop(flow.model))
+        assertEquals(RegionDelivery.Pending, regionDelivery(RegionEdit(flow.model.selection!!, flow.model.marks)))
+    }
+
+    @Test fun editorCancelDiscardsMarksAndUndoPopsOneStep() {
+        val map = FrameMap.of(200, 400, 200, 400)
+        var flow = RegionFlow(
+            stage = RegionStage.Selected,
+            model = EditorModel(200, 400, selection = PxRect(0, 0, 160, 160)),
+            hintConsumed = true,
+        )
+        flow = flow.edit()
+        assertEquals(RegionStage.Editing, flow.stage)
+        assertEquals(RegionTool.Mosaic, flow.tool)
+        assertTrue(flow.model.marks.isEmpty())
+        flow = flow.pointerDown(map, 20f, 20f, 12f)
+        flow = flow.pointerMove(map, 80f, 70f)
+        flow = flow.pointerUp(map)
+        flow = flow.pick(RegionTool.Box)
+        flow = flow.pointerDown(map, 30f, 90f, 12f)
+        flow = flow.pointerMove(map, 100f, 140f)
+        flow = flow.pointerUp(map)
+        assertEquals(2, flow.model.marks.size)
+        flow = flow.undo()
+        assertEquals(1, flow.model.marks.size)
+        assertTrue(flow.model.marks.single() is RegionMark.Mosaic)
+        flow = flow.undo()
+        assertTrue(flow.model.marks.isEmpty())
+        assertEquals(flow, flow.undo())
+        flow = flow.pick(RegionTool.Arrow)
+        flow = flow.pointerDown(map, 20f, 20f, 12f)
+        flow = flow.pointerMove(map, 90f, 90f)
+        flow = flow.pointerUp(map)
+        assertEquals(1, flow.model.marks.size)
+        flow = flow.discardEdit()
+        assertEquals(RegionStage.Selected, flow.stage)
+        assertEquals(RegionChrome.Actions, flow.chrome)
+        assertTrue(flow.model.marks.isEmpty())
+        assertEquals(PxRect(0, 0, 160, 160), flow.model.selection)
+        assertTrue(flow.hintConsumed)
+        assertNull(flow.hintFrame(0, 200, 400))
+        assertEquals(RegionDelivery.Restore, regionDelivery(null))
+    }
+
+    @Test fun cropFitsWithoutStretchingAndMapsBackIntoTheSelection() {
+        val dst = fitCrop(200f, 200f, cropW = 100, cropH = 50, padL = 0f, padT = 0f, padR = 0f, padB = 0f)
+        assertNotNull(dst)
+        assertEquals(200f, dst!!.width, 0.01f)
+        assertEquals(100f, dst.height, 0.01f)
+        assertEquals(0f, dst.l, 0.01f)
+        assertEquals(50f, dst.t, 0.01f)
+        val crop = PxRect(10, 20, 110, 70)
+        val map = cropFrame(200, 200, 400, 800, crop, dst)
+        val (x, y) = map.viewToBitmap(dst.l, dst.t)!!
+        assertEquals(10f, x, 0.6f)
+        assertEquals(20f, y, 0.6f)
+        val (x2, y2) = map.viewToBitmap(dst.r, dst.b)!!
+        assertEquals(110f, x2, 0.6f)
+        assertEquals(70f, y2, 0.6f)
     }
 
     @Test fun doneStagesAPendingPictureAndCancelRestoresTheDraft() {

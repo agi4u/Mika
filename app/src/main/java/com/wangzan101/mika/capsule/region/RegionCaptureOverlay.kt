@@ -55,6 +55,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.layout.ContentScale
@@ -70,6 +71,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wangzan101.mika.R
@@ -89,8 +92,8 @@ internal object RegionCopy {
     val mosaic: String get() = tr(R.string.region_capture_mosaic)
     val mark: String get() = tr(R.string.region_capture_mark)
     val box: String get() = tr(R.string.region_capture_box)
-    val smear: String get() = tr(R.string.region_capture_smear)
     val arrow: String get() = tr(R.string.region_capture_arrow)
+    val undo: String get() = tr(R.string.region_capture_undo)
     val text: String get() = tr(R.string.region_capture_text)
     val textHint: String get() = tr(R.string.region_capture_text_hint)
     val textPlace: String get() = tr(R.string.region_capture_text_place)
@@ -181,17 +184,33 @@ internal fun RegionCaptureOverlay(
             }
         }.semantics { contentDescription = RegionCopy.frozen; role = Role.Image },
     ) {
-        FrozenFrame(
-            bitmap = bitmap,
-            flow = flow,
-            clock = clock,
-            insetTopPx = insetTopPx,
-            onFlow = { if (!closed) publish(it) },
-        )
-        CancelKey(
-            Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = top + 8.dp),
-            onClick = { finish(onCancel) },
-        )
+        if (flow.stage == RegionStage.Editing) {
+            CropEditor(
+                bitmap = bitmap,
+                image = remember(bitmap) { bitmap.asImageBitmap() },
+                flow = flow,
+                insetTop = top,
+                insetBottom = bottom,
+                onFlow = { if (!closed) publish(it) },
+                onDone = {
+                    val crop = confirmedCrop(flow.model) ?: return@CropEditor
+                    if (regionDelivery(RegionEdit(crop, flow.model.marks)) != RegionDelivery.Pending) return@CropEditor
+                    finish { onConfirm(RegionEdit(crop, flow.model.marks)) }
+                },
+            )
+        } else {
+            FrozenFrame(
+                bitmap = bitmap,
+                flow = flow,
+                clock = clock,
+                insetTopPx = insetTopPx,
+                onFlow = { if (!closed) publish(it) },
+            )
+            CancelKey(
+                Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = top + 8.dp),
+                onClick = { finish(onCancel) },
+            )
+        }
         if (flow.model.textAt != null) {
             TextEntry(
                 Modifier.align(Alignment.TopCenter).padding(top = top + 52.dp, start = 16.dp, end = 16.dp),
@@ -199,7 +218,7 @@ internal fun RegionCaptureOverlay(
                 onDismiss = { publish(flow.dismissText()) },
             )
         }
-        val showBar = flow.chrome != RegionChrome.None
+        val showBar = flow.chrome == RegionChrome.Actions
         val enter = remember(reduceMotion) {
             if (reduceMotion) fadeIn(snap()) else slideInVertically(tween(280)) { it } + fadeIn(tween(180))
         }
@@ -214,11 +233,8 @@ internal fun RegionCaptureOverlay(
         ) {
             RegionBar(
                 Modifier.padding(start = 8.dp, end = 8.dp, bottom = bottom + 18.dp),
-                flow = flow,
                 onRedraw = { publish(flow.redraw()) },
                 onEdit = { publish(flow.edit()) },
-                onToggleMark = { publish(flow.toggleMarkMenu()) },
-                onTool = { publish(flow.pick(it)) },
                 onDone = {
                     val crop = confirmedCrop(flow.model) ?: return@RegionBar
                     if (regionDelivery(RegionEdit(crop, flow.model.marks)) != RegionDelivery.Pending) return@RegionBar
@@ -461,11 +477,8 @@ private fun CancelKey(modifier: Modifier, onClick: () -> Unit) {
 @Composable
 private fun RegionBar(
     modifier: Modifier,
-    flow: RegionFlow,
     onRedraw: () -> Unit,
     onEdit: () -> Unit,
-    onToggleMark: () -> Unit,
-    onTool: (RegionTool) -> Unit,
     onDone: () -> Unit,
 ) {
     Row(
@@ -473,37 +486,147 @@ private fun RegionBar(
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.Bottom,
     ) {
-        if (flow.chrome == RegionChrome.Actions) {
-            RoundTool(RegionCopy.redraw, "region-redraw", MikaIcons.Refresh, on = false, primary = false, onClick = onRedraw)
-            RoundTool(RegionCopy.edit, "region-edit", MikaIcons.Edit, on = false, primary = false, onClick = onEdit)
-        } else {
-            RoundTool(RegionCopy.mosaic, "region-mosaic", MikaIcons.Apps, on = flow.tool == RegionTool.Mosaic, primary = false) {
-                onTool(RegionTool.Mosaic)
-            }
-            MarkTool(flow, onToggleMark, onTool)
-            RoundTool(RegionCopy.text, "region-text", MikaIcons.Letter, on = flow.tool == RegionTool.Text, primary = false) {
-                onTool(RegionTool.Text)
+        RoundTool(RegionCopy.redraw, "region-redraw", MikaIcons.Refresh, on = false, primary = false, onClick = onRedraw)
+        RoundTool(RegionCopy.edit, "region-edit", MikaIcons.Edit, on = false, primary = false, onClick = onEdit)
+        RoundTool(RegionCopy.done, "region-done", MikaIcons.Check, on = false, primary = true, onClick = onDone)
+    }
+}
+
+@Composable
+private fun CropEditor(
+    bitmap: Bitmap,
+    image: ImageBitmap,
+    flow: RegionFlow,
+    insetTop: androidx.compose.ui.unit.Dp,
+    insetBottom: androidx.compose.ui.unit.Dp,
+    onFlow: (RegionFlow) -> Unit,
+    onDone: () -> Unit,
+) {
+    val crop = flow.model.selection
+    val holder = remember(bitmap.width, bitmap.height) { FlowHolder(flow) }
+    holder.flow = flow
+    val report = rememberUpdatedState(onFlow)
+    Box(Modifier.fillMaxSize().background(Color(0xFF161616)).testTag("region-editor")) {
+        if (crop != null) {
+            Canvas(
+                Modifier.fillMaxSize().pointerInput(bitmap.width, bitmap.height, crop) {
+                    val handle = 28.dp.toPx()
+                    val padX = 24.dp.toPx()
+                    val padTop = 72.dp.toPx()
+                    val padBottom = 108.dp.toPx()
+                    fun map(): FrameMap {
+                        val dst = fitCrop(
+                            size.width.toFloat(), size.height.toFloat(), crop.width, crop.height,
+                            padX, padTop, padX, padBottom,
+                        ) ?: return FrameMap.of(size.width, size.height, bitmap.width, bitmap.height)
+                        return cropFrame(size.width, size.height, bitmap.width, bitmap.height, crop, dst)
+                    }
+                    awaitEachGesture {
+                        val down = awaitFirstDown()
+                        fun apply(next: RegionFlow) {
+                            holder.flow = next
+                            report.value(next)
+                        }
+                        apply(holder.flow.pointerDown(map(), down.position.x, down.position.y, handle))
+                        down.consume()
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                apply(holder.flow.pointerUp(map()))
+                                break
+                            }
+                            apply(holder.flow.pointerMove(map(), change.position.x, change.position.y))
+                            change.consume()
+                        }
+                    }
+                },
+            ) {
+                if (bitmap.isRecycled) return@Canvas
+                val padX = 24.dp.toPx()
+                val padTop = 72.dp.toPx()
+                val padBottom = 108.dp.toPx()
+                val dst = fitCrop(size.width, size.height, crop.width, crop.height, padX, padTop, padX, padBottom) ?: return@Canvas
+                val map = cropFrame(size.width.toInt(), size.height.toInt(), bitmap.width, bitmap.height, crop, dst)
+                drawImage(
+                    image,
+                    srcOffset = IntOffset(crop.l, crop.t),
+                    srcSize = IntSize(crop.width, crop.height),
+                    dstOffset = IntOffset(dst.l.toInt(), dst.t.toInt()),
+                    dstSize = IntSize(dst.width.toInt().coerceAtLeast(1), dst.height.toInt().coerceAtLeast(1)),
+                )
+                holder.flow.model.marks.forEach { drawMark(map, it) }
+                holder.flow.previewMosaic()?.let { drawMosaic(map, it) }
+                holder.flow.previewBox()?.let { drawBoxMark(map, it) }
+                holder.flow.previewArrow()?.let { drawArrow(map, it) }
             }
         }
+        Text(
+            RegionCopy.cancel,
+            Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = insetTop + 4.dp)
+                .testTag("region-editor-cancel")
+                .clickable(role = Role.Button) { onFlow(flow.discardEdit()) }
+                .semantics { contentDescription = RegionCopy.cancel }
+                .padding(12.dp),
+            color = Color.White,
+            fontSize = 16.sp,
+        )
+        EditorBar(
+            Modifier.align(Alignment.BottomCenter).padding(start = 8.dp, end = 8.dp, bottom = insetBottom + 12.dp),
+            flow = flow,
+            onToggleMark = { onFlow(flow.toggleMarkMenu()) },
+            onTool = { onFlow(flow.pick(it)) },
+            onUndo = { onFlow(flow.undo()) },
+            onDone = onDone,
+        )
+    }
+}
+
+@Composable
+private fun EditorBar(
+    modifier: Modifier,
+    flow: RegionFlow,
+    onToggleMark: () -> Unit,
+    onTool: (RegionTool) -> Unit,
+    onUndo: () -> Unit,
+    onDone: () -> Unit,
+) {
+    Row(
+        modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        RoundTool(RegionCopy.mosaic, "region-mosaic", MikaIcons.Apps, on = flow.tool == RegionTool.Mosaic, primary = false) {
+            onTool(RegionTool.Mosaic)
+        }
+        MarkTool(flow, onToggleMark, onTool)
+        RoundTool(RegionCopy.text, "region-text", MikaIcons.Letter, on = flow.tool == RegionTool.Text, primary = false) {
+            onTool(RegionTool.Text)
+        }
+        RoundTool(
+            RegionCopy.undo, "region-undo", MikaIcons.Undo,
+            on = false, primary = false, enabled = flow.model.marks.isNotEmpty(), onClick = onUndo,
+        )
         RoundTool(RegionCopy.done, "region-done", MikaIcons.Check, on = false, primary = true, onClick = onDone)
     }
 }
 
 @Composable
 private fun MarkTool(flow: RegionFlow, onToggle: () -> Unit, onTool: (RegionTool) -> Unit) {
-    val active = flow.markMenu || flow.tool == RegionTool.Box || flow.tool == RegionTool.Smear || flow.tool == RegionTool.Arrow
-    Box(Modifier.width(72.dp), contentAlignment = Alignment.BottomCenter) {
+    val active = flow.markMenu || flow.tool == RegionTool.Box || flow.tool == RegionTool.Arrow
+    Box(Modifier.width(64.dp), contentAlignment = Alignment.BottomCenter) {
         if (flow.markMenu) {
-            Column(Modifier.align(Alignment.BottomCenter).offset(y = (-78).dp).width(196.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.align(Alignment.BottomCenter).offset(y = (-78).dp).width(140.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(
                     Modifier.clip(RoundedCornerShape(18.dp)).background(Color(0xF01C1C1C))
                         .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
                         .padding(horizontal = 8.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    PopItem(RegionCopy.box, "region-mark-box", MikaIcons.Frame) { onTool(RegionTool.Box) }
-                    PopItem(RegionCopy.smear, "region-mark-smear", MikaIcons.Smear) { onTool(RegionTool.Smear) }
-                    PopItem(RegionCopy.arrow, "region-mark-arrow", MikaIcons.Arrow) { onTool(RegionTool.Arrow) }
+                    editorMarkTools.forEach { tool ->
+                        if (tool == RegionTool.Box) PopItem(RegionCopy.box, "region-mark-box", MikaIcons.Frame) { onTool(tool) }
+                        if (tool == RegionTool.Arrow) PopItem(RegionCopy.arrow, "region-mark-arrow", MikaIcons.Arrow) { onTool(tool) }
+                    }
                 }
                 Box(
                     Modifier.size(10.dp).offset(y = (-6).dp).graphicsLayer { rotationZ = 45f }.background(Color(0xF01C1C1C)),
@@ -540,12 +663,14 @@ private fun RoundTool(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     on: Boolean,
     primary: Boolean,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val filled = primary || on
     Column(
         Modifier.width(64.dp).heightIn(min = 48.dp).testTag(tag)
-            .clickable(role = Role.Button, onClick = onClick)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.28f }
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) { contentDescription = label; selected = on },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),

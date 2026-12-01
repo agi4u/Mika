@@ -220,13 +220,13 @@
     <string name="screen_send">Send your current screen to Mika</string>
     <string name="region_capture_action">Capture a region</string>
     <string name="region_capture_cancel">Cancel</string>
+    <string name="region_capture_undo">Undo</string>
     <string name="region_capture_done">Done</string>
     <string name="region_capture_redraw">Redraw</string>
     <string name="region_capture_edit">Edit</string>
     <string name="region_capture_mosaic">Mosaic</string>
     <string name="region_capture_mark">Mark</string>
     <string name="region_capture_box">Box</string>
-    <string name="region_capture_smear">Smear</string>
     <string name="region_capture_arrow">Arrow</string>
     <string name="region_capture_text">Text</string>
     <string name="region_capture_text_hint">Type text</string>

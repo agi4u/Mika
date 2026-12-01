@@ -220,13 +220,13 @@
     <string name="screen_send">Mevcut ekranınızı Mika\'ya gönderin</string>
     <string name="region_capture_action">Bir bölge yakala</string>
     <string name="region_capture_cancel">İptal</string>
+    <string name="region_capture_undo">Geri al</string>
     <string name="region_capture_done">Bitti</string>
     <string name="region_capture_redraw">Yeniden çiz</string>
     <string name="region_capture_edit">Düzenle</string>
     <string name="region_capture_mosaic">Mozaik</string>
     <string name="region_capture_mark">İşaret</string>
     <string name="region_capture_box">Kutu</string>
-    <string name="region_capture_smear">Sürme</string>
     <string name="region_capture_arrow">Ok</string>
     <string name="region_capture_text">Metin</string>
     <string name="region_capture_text_hint">Metin yazın</string>

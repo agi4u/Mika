@@ -91,7 +91,40 @@ internal data class FrameMap(
     }
 }
 
-internal data class ViewRect(val l: Float, val t: Float, val r: Float, val b: Float)
+internal data class ViewRect(val l: Float, val t: Float, val r: Float, val b: Float) {
+    val width: Float get() = r - l
+    val height: Float get() = b - t
+}
+
+/**
+ * 把裁切图放进留白后的区域里，等比尽量放大。宽高比不同时留边，不拉伸。
+ */
+internal fun fitCrop(
+    viewW: Float,
+    viewH: Float,
+    cropW: Int,
+    cropH: Int,
+    padL: Float,
+    padT: Float,
+    padR: Float,
+    padB: Float,
+): ViewRect? {
+    if (viewW <= 0f || viewH <= 0f || cropW <= 0 || cropH <= 0) return null
+    val availW = (viewW - padL - padR).coerceAtLeast(1f)
+    val availH = (viewH - padT - padB).coerceAtLeast(1f)
+    val scale = min(availW / cropW, availH / cropH)
+    val w = cropW * scale
+    val h = cropH * scale
+    val l = padL + (availW - w) / 2f
+    val t = padT + (availH - h) / 2f
+    return ViewRect(l, t, l + w, t + h)
+}
+
+/** 把裁切图在屏幕上的那一块映射回整张截图的像素。框外的点会落到选区外。 */
+internal fun cropFrame(viewW: Int, viewH: Int, bitmapW: Int, bitmapH: Int, crop: PxRect, dst: ViewRect): FrameMap {
+    val scale = if (crop.width > 0) dst.width / crop.width else 1f
+    return FrameMap(viewW, viewH, bitmapW, bitmapH, scale, dst.l - crop.l * scale, dst.t - crop.t * scale)
+}
 
 /** 压暗蒙层的一块。选区是洞，状态栏以上不压暗。不包含截图像素。 */
 internal data class DimBand(val l: Float, val t: Float, val r: Float, val b: Float)
