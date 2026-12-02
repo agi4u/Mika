@@ -213,7 +213,8 @@
     <string name="region_capture_edit">編輯</string>
     <string name="region_capture_mosaic">馬賽克</string>
     <string name="region_capture_mark">標記</string>
-    <string name="region_capture_box">框選</string>
+    <string name="region_capture_box">方框</string>
+    <string name="region_capture_circle">圓圈</string>
     <string name="region_capture_arrow">箭頭</string>
     <string name="region_capture_text">文字</string>
     <string name="region_capture_text_hint">輸入文字</string>

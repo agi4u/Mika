@@ -62,14 +62,14 @@ internal object RegionText {
         for (mark in marks) {
             when (mark) {
                 is RegionMark.Mosaic -> {
-                    val box = mark.rect.intersect(crop) ?: continue
-                    live = live.filterNot { it.bounds.intersects(box, TOLERANCE) }
+                    if (mark.points.isEmpty()) continue
+                    live = live.filterNot { strokeHits(it.bounds, mark.points, mark.radius, TOLERANCE.toFloat()) }
                 }
                 is RegionMark.Smear -> {
                     if (mark.points.isEmpty()) continue
                     live = live.filterNot { strokeHits(it.bounds, mark.points, mark.radius, TOLERANCE.toFloat()) }
                 }
-                is RegionMark.Box, is RegionMark.Arrow -> Unit
+                is RegionMark.Box, is RegionMark.Oval, is RegionMark.Arrow -> Unit
                 is RegionMark.Label -> {
                     if (mark.text.isBlank()) continue
                     if (!crop.contains(mark.bounds, TOLERANCE)) continue
@@ -193,6 +193,70 @@ internal fun strokeHits(rect: PxRect, points: List<Pair<Float, Float>>, radius: 
         }
     }
     return false
+}
+
+/**
+ * 沿笔画把经过的块换成块平均色。块外像素不动，盖住的原色不会原样留下。
+ */
+internal fun mosaicStrokePixels(
+    pixels: IntArray,
+    width: Int,
+    height: Int,
+    points: List<Pair<Float, Float>>,
+    radius: Float,
+): IntArray {
+    val out = pixels.copyOf()
+    if (points.isEmpty() || radius <= 0f || width <= 0 || height <= 0) return out
+    val block = radius.toInt().coerceIn(2, 48)
+    var minX = width
+    var minY = height
+    var maxX = 0
+    var maxY = 0
+    points.forEach { (x, y) ->
+        minX = min(minX, (x - radius).toInt())
+        minY = min(minY, (y - radius).toInt())
+        maxX = max(maxX, (x + radius).toInt())
+        maxY = max(maxY, (y + radius).toInt())
+    }
+    val left = minX.coerceIn(0, width - 1)
+    val top = minY.coerceIn(0, height - 1)
+    val right = (maxX + 1).coerceIn(left + 1, width)
+    val bottom = (maxY + 1).coerceIn(top + 1, height)
+    var y = top
+    while (y < bottom) {
+        val bh = min(block, bottom - y)
+        var x = left
+        while (x < right) {
+            val bw = min(block, right - x)
+            val cell = PxRect(x, y, x + bw, y + bh)
+            if (strokeHits(cell, points, radius)) {
+                var a = 0L
+                var r = 0L
+                var g = 0L
+                var b = 0L
+                val count = bw * bh
+                for (dy in 0 until bh) {
+                    val row = (y + dy) * width
+                    for (dx in 0 until bw) {
+                        val c = pixels[row + x + dx]
+                        a += (c ushr 24) and 0xFF
+                        r += (c ushr 16) and 0xFF
+                        g += (c ushr 8) and 0xFF
+                        b += c and 0xFF
+                    }
+                }
+                val color = ((a / count).toInt() shl 24) or ((r / count).toInt() shl 16) or
+                    ((g / count).toInt() shl 8) or (b / count).toInt()
+                for (dy in 0 until bh) {
+                    val row = (y + dy) * width
+                    for (dx in 0 until bw) out[row + x + dx] = color
+                }
+            }
+            x += block
+        }
+        y += block
+    }
+    return out
 }
 
 /** 沿笔画把像素涂成 [color]。笔迹外的像素原样留下。 */

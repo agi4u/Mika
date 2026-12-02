@@ -9,9 +9,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import java.io.ByteArrayOutputStream
-import kotlin.math.atan2
-import kotlin.math.cos
-import kotlin.math.sin
+private const val MARK_INK = 0xFFE23B2F.toInt()
 
 /** 把标注画进截图,马赛克和涂抹改掉像素,再只留下选区。整屏那张用完由调用方回收,这里不另存一份。 */
 internal object RegionBitmap {
@@ -24,9 +22,10 @@ internal object RegionBitmap {
         try {
             for (mark in marks) {
                 when (mark) {
-                    is RegionMark.Mosaic -> mosaicBitmap(full, mark.rect)
+                    is RegionMark.Mosaic -> mosaicStrokeBitmap(full, mark)
                     is RegionMark.Smear -> smearBitmap(full, mark)
-                    is RegionMark.Box -> drawBox(Canvas(full), mark)
+                    is RegionMark.Box -> drawBox(Canvas(full), mark.rect)
+                    is RegionMark.Oval -> drawOval(Canvas(full), mark.rect)
                     is RegionMark.Arrow -> drawArrow(Canvas(full), mark)
                     is RegionMark.Label -> drawLabel(Canvas(full), mark)
                 }
@@ -42,11 +41,11 @@ internal object RegionBitmap {
     fun jpeg(bmp: Bitmap): ByteArray =
         ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it) }.toByteArray()
 
-    private fun mosaicBitmap(bmp: Bitmap, rect: PxRect) {
-        val area = rect.intersect(PxRect(0, 0, bmp.width, bmp.height)) ?: return
+    private fun mosaicStrokeBitmap(bmp: Bitmap, mark: RegionMark.Mosaic) {
+        if (mark.points.isEmpty()) return
         val pixels = IntArray(bmp.width * bmp.height)
         bmp.getPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)
-        val next = mosaicPixels(pixels, bmp.width, bmp.height, area, mosaicBlock(area.width, area.height))
+        val next = mosaicStrokePixels(pixels, bmp.width, bmp.height, mark.points, mark.radius)
         bmp.setPixels(next, 0, bmp.width, 0, 0, bmp.width, bmp.height)
     }
 
@@ -58,43 +57,41 @@ internal object RegionBitmap {
         bmp.setPixels(next, 0, bmp.width, 0, 0, bmp.width, bmp.height)
     }
 
-    private fun drawBox(canvas: Canvas, mark: RegionMark.Box) {
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeJoin = Paint.Join.ROUND
-            strokeCap = Paint.Cap.ROUND
-        }
-        val rect = RectF(mark.rect.l.toFloat(), mark.rect.t.toFloat(), mark.rect.r.toFloat(), mark.rect.b.toFloat())
-        paint.color = Color.BLACK
-        paint.strokeWidth = 10f
-        canvas.drawRect(rect, paint)
-        paint.color = Color.WHITE
-        paint.strokeWidth = 5f
-        canvas.drawRect(rect, paint)
+    private fun drawBox(canvas: Canvas, rect: PxRect) {
+        val paint = strokePaint()
+        val box = RectF(rect.l.toFloat(), rect.t.toFloat(), rect.r.toFloat(), rect.b.toFloat())
+        paint.color = MARK_INK
+        paint.strokeWidth = 6f
+        canvas.drawRect(box, paint)
+    }
+
+    private fun drawOval(canvas: Canvas, rect: PxRect) {
+        val paint = strokePaint()
+        paint.color = MARK_INK
+        paint.strokeWidth = 6f
+        canvas.drawOval(RectF(rect.l.toFloat(), rect.t.toFloat(), rect.r.toFloat(), rect.b.toFloat()), paint)
     }
 
     private fun drawArrow(canvas: Canvas, mark: RegionMark.Arrow) {
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-        }
-        val angle = atan2((mark.y2 - mark.y1).toDouble(), (mark.x2 - mark.x1).toDouble())
-        val head = 36.0
+        val paint = strokePaint()
+        paint.color = MARK_INK
+        paint.strokeWidth = 6f
+        val head = arrowHead(mark.x1, mark.y1, mark.x2, mark.y2) ?: return
+        canvas.drawLine(mark.x1, mark.y1, (head.leftX + head.rightX) / 2f, (head.leftY + head.rightY) / 2f, paint)
         val path = Path().apply {
-            moveTo(mark.x2, mark.y2)
-            lineTo((mark.x2 + cos(angle + 2.6) * head).toFloat(), (mark.y2 + sin(angle + 2.6) * head).toFloat())
-            moveTo(mark.x2, mark.y2)
-            lineTo((mark.x2 + cos(angle - 2.6) * head).toFloat(), (mark.y2 + sin(angle - 2.6) * head).toFloat())
+            moveTo(head.tipX, head.tipY)
+            lineTo(head.leftX, head.leftY)
+            lineTo(head.rightX, head.rightY)
+            close()
         }
-        fun stroke(color: Int, width: Float) {
-            paint.color = color
-            paint.strokeWidth = width
-            canvas.drawLine(mark.x1, mark.y1, mark.x2, mark.y2, paint)
-            canvas.drawPath(path, paint)
-        }
-        stroke(Color.BLACK, 14f)
-        stroke(Color.WHITE, 7f)
+        paint.style = Paint.Style.FILL
+        canvas.drawPath(path, paint)
+    }
+
+    private fun strokePaint() = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
     }
 
     private fun drawLabel(canvas: Canvas, mark: RegionMark.Label) {

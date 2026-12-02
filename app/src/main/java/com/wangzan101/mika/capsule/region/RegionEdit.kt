@@ -87,25 +87,26 @@ internal data class HintFrame(
     val fingerY: Float,
 )
 
-/** 马赛克是一级打码。标记里是框选和箭头;框选只在已经裁好的图上画矩形。涂抹不再提供。 */
-internal enum class RegionTool { Mosaic, Box, Smear, Arrow, Text }
+/** 马赛克是一级打码。标记里是方框、圆圈和箭头。涂抹不再提供。 */
+internal enum class RegionTool { Mosaic, Box, Oval, Smear, Arrow, Text }
 
-/** 标记上弹框里的工具。没有涂抹。 */
-internal val editorMarkTools = listOf(RegionTool.Box, RegionTool.Arrow)
+/** 标记上弹框：方框、圆圈、箭头。没有涂抹。 */
+internal val editorMarkTools = listOf(RegionTool.Box, RegionTool.Oval, RegionTool.Arrow)
 
 internal enum class RegionStage { Hint, Idle, Dragging, Selected, Editing }
 
 /**
  * 框选前和拖动中只有取消。松手后才是重画、编辑、完成。
- * 编辑换成马赛克、标记、文字、完成;标记再向上弹出框选、涂抹、箭头。
+ * 编辑换成马赛克、标记、文字、撤销、完成;标记再向上弹出方框、圆圈、箭头。
  */
 internal enum class RegionChrome { None, Actions, Tools }
 
-internal enum class BoxHandle { Create, Move, N, S, E, W, NE, NW, SE, SW }
+internal enum class BoxHandle { Create, Move, N, S, E, W, NE, NW, SE, SW, Start, End }
 
 internal sealed class RegionMark {
-    data class Mosaic(val rect: PxRect) : RegionMark()
+    data class Mosaic(val points: List<Pair<Float, Float>>, val radius: Float) : RegionMark()
     data class Box(val rect: PxRect) : RegionMark()
+    data class Oval(val rect: PxRect) : RegionMark()
     data class Smear(val points: List<Pair<Float, Float>>, val radius: Float) : RegionMark()
     data class Arrow(val x1: Float, val y1: Float, val x2: Float, val y2: Float) : RegionMark()
     data class Label(val text: String, val bounds: PxRect) : RegionMark()
@@ -121,6 +122,8 @@ internal data class RegionDrag(
     val x: Float,
     val y: Float,
     val points: List<Pair<Float, Float>> = emptyList(),
+    val markIndex: Int? = null,
+    val baseMark: RegionMark? = null,
 )
 
 internal data class EditorModel(
@@ -130,6 +133,7 @@ internal data class EditorModel(
     val marks: List<RegionMark> = emptyList(),
     val drag: RegionDrag? = null,
     val textAt: Pair<Float, Float>? = null,
+    val selected: Int? = null,
 ) {
     val bounds: PxRect get() = PxRect(0, 0, bitmapW, bitmapH)
 
@@ -173,7 +177,13 @@ internal data class RegionFlow(
     val tool: RegionTool? = null,
     val markMenu: Boolean = false,
     val hintConsumed: Boolean = false,
+    val history: List<List<RegionMark>> = emptyList(),
+    /** 当前选中的形状已经记过一次「改之前」的快照。同一次选中里继续拖，不再另记一步。 */
+    val reshaping: Boolean = false,
+    /** 马赛克笔刷粗细，0 最细，1 最粗。 */
+    val brush: Float = 0.5f,
 ) {
+    val canUndo: Boolean get() = history.isNotEmpty()
     val chrome: RegionChrome
         get() = when (stage) {
             RegionStage.Selected -> RegionChrome.Actions
@@ -200,7 +210,7 @@ internal data class RegionFlow(
             RegionStage.Hint -> base
             RegionStage.Idle, RegionStage.Dragging -> base.beginSelection(map, vx, vy)
             RegionStage.Selected -> base.adjustOrReselect(map, vx, vy, handlePx)
-            RegionStage.Editing -> base.beginMark(map, vx, vy)
+            RegionStage.Editing -> base.beginMark(map, vx, vy, handlePx)
         }
     }
 
@@ -208,7 +218,8 @@ internal data class RegionFlow(
         val drag = model.drag ?: return this
         val (bx, by) = map.viewToBitmapClamped(vx, vy)
         val (x, y) = if (drag.tool != null && drag.origin != null) clampPoint(bx, by, drag.origin) else bx to by
-        val points = if (drag.tool == RegionTool.Smear) drag.points + (x to y) else drag.points
+        if (drag.markIndex != null) return moveExisting(drag, x, y)
+        val points = if (drag.tool == RegionTool.Mosaic || drag.tool == RegionTool.Smear) drag.points + (x to y) else drag.points
         val next = drag.copy(x = x, y = y, points = points)
         val selection = if (drag.tool == null) boxFromDrag(next, model.bounds) else model.selection
         return copy(model = model.copy(drag = next, selection = selection))
@@ -216,7 +227,7 @@ internal data class RegionFlow(
 
     fun pointerUp(map: FrameMap): RegionFlow {
         val drag = model.drag ?: return this
-        return if (drag.tool == null) finishSelection(map, drag) else copy(model = commitMark(drag))
+        return if (drag.tool == null) finishSelection(map, drag) else finishMark(drag)
     }
 
     /** 清掉选区和标注,回到可以再拖的蒙层。不重播示例。 */
@@ -225,7 +236,9 @@ internal data class RegionFlow(
         tool = null,
         markMenu = false,
         hintConsumed = true,
-        model = model.copy(selection = null, marks = emptyList(), drag = null, textAt = null),
+        history = emptyList(),
+        reshaping = false,
+        model = model.copy(selection = null, marks = emptyList(), drag = null, textAt = null, selected = null),
     )
 
     /** 离开冻结全屏,只编辑这一块选区。这次编辑从空标注开始,默认马赛克。 */
@@ -235,7 +248,9 @@ internal data class RegionFlow(
             stage = RegionStage.Editing,
             tool = RegionTool.Mosaic,
             markMenu = false,
-            model = if (stage == RegionStage.Editing) model else model.copy(marks = emptyList(), drag = null, textAt = null),
+            history = if (stage == RegionStage.Editing) history else emptyList(),
+            reshaping = if (stage == RegionStage.Editing) reshaping else false,
+            model = if (stage == RegionStage.Editing) model else model.copy(marks = emptyList(), drag = null, textAt = null, selected = null),
         )
 
     /** 丢掉这次编辑的标注,回到框选结果。不退出区域截图,也不重播示例。 */
@@ -245,32 +260,55 @@ internal data class RegionFlow(
             stage = RegionStage.Selected,
             tool = null,
             markMenu = false,
-            model = model.copy(marks = emptyList(), drag = null, textAt = null),
+            history = emptyList(),
+            reshaping = false,
+            model = model.copy(marks = emptyList(), drag = null, textAt = null, selected = null),
         )
 
-    /** 撤回最后一步已完成的标注。没有可撤的就不动。 */
+    /** 撤回一步：一次落笔，或同一次选中里的整段移动/改大小。 */
     fun undo(): RegionFlow {
-        if (stage != RegionStage.Editing || model.marks.isEmpty()) return this
-        return copy(markMenu = false, model = model.copy(marks = model.marks.dropLast(1), drag = null, textAt = null))
+        if (stage != RegionStage.Editing || history.isEmpty()) return this
+        return copy(
+            history = history.dropLast(1),
+            reshaping = false,
+            markMenu = false,
+            model = model.copy(marks = history.last(), drag = null, textAt = null, selected = null),
+        )
     }
 
+    fun setBrush(value: Float): RegionFlow =
+        if (stage != RegionStage.Editing) this else copy(brush = value.coerceIn(0f, 1f))
+
     fun toggleMarkMenu(): RegionFlow =
-        if (stage != RegionStage.Editing) this else copy(markMenu = !markMenu)
+        if (stage != RegionStage.Editing) this else copy(markMenu = !markMenu, reshaping = false, model = model.copy(selected = null, drag = null))
 
     fun pick(next: RegionTool): RegionFlow =
-        if (stage != RegionStage.Editing) this else copy(tool = next, markMenu = false, model = model.copy(drag = null, textAt = null))
+        if (stage != RegionStage.Editing) this
+        else copy(tool = next, markMenu = false, reshaping = false, model = model.copy(drag = null, textAt = null, selected = null))
 
     fun dismissText(): RegionFlow = copy(model = model.copy(textAt = null))
 
-    fun placeText(text: String, textPx: Int): RegionFlow = copy(model = placeLabel(model, text, textPx))
+    fun placeText(text: String, textPx: Int): RegionFlow {
+        val before = model.marks
+        val next = placeLabel(model, text, textPx)
+        if (next.marks == before) return copy(model = next)
+        return copy(history = history + listOf(before), reshaping = false, model = next.copy(selected = next.marks.lastIndex))
+    }
 
-    fun previewMosaic(): PxRect? = previewRect(RegionTool.Mosaic)
+    fun previewMosaic(): RegionMark.Mosaic? {
+        val drag = model.drag ?: return null
+        if (drag.tool != RegionTool.Mosaic || drag.markIndex != null || drag.points.isEmpty()) return null
+        val crop = drag.origin ?: return null
+        return RegionMark.Mosaic(drag.points, brushRadius(brush, crop))
+    }
 
     fun previewBox(): PxRect? = previewRect(RegionTool.Box)
 
+    fun previewOval(): PxRect? = previewRect(RegionTool.Oval)
+
     fun previewArrow(): RegionMark.Arrow? {
         val drag = model.drag ?: return null
-        if (drag.tool != RegionTool.Arrow) return null
+        if (drag.markIndex != null || drag.tool != RegionTool.Arrow) return null
         return RegionMark.Arrow(drag.startX, drag.startY, drag.x, drag.y)
     }
 
@@ -304,19 +342,61 @@ internal data class RegionFlow(
         )
     }
 
-    private fun beginMark(map: FrameMap, vx: Float, vy: Float): RegionFlow {
-        val active = tool ?: return copy(markMenu = false)
+    private fun beginMark(map: FrameMap, vx: Float, vy: Float, handlePx: Float): RegionFlow {
         val selection = model.selection ?: return copy(markMenu = false)
-        val raw = map.viewToBitmap(vx, vy) ?: return copy(markMenu = false)
-        if (!selection.contains(raw.first.toInt(), raw.second.toInt())) return copy(markMenu = false)
+        val raw = map.viewToBitmap(vx, vy) ?: return closeSelection()
+        if (!selection.contains(raw.first.toInt(), raw.second.toInt())) return closeSelection()
         val (x, y) = clampPoint(raw.first, raw.second, selection)
-        val points = if (active == RegionTool.Smear) listOf(x to y) else emptyList()
+        model.selected?.let { index ->
+            val mark = model.marks.getOrNull(index) ?: return@let
+            val handle = hitMark(mark, map, vx, vy, handlePx)
+            if (handle != null) return startTransform(selection, index, mark, handle, x, y)
+        }
+        val hit = hitTopShape(model.marks, map, vx, vy, handlePx)
+        if (hit != null) {
+            val (index, handle) = hit
+            return startTransform(selection, index, model.marks[index], handle, x, y)
+        }
+        val active = tool ?: return closeSelection()
+        val points = if (active == RegionTool.Mosaic || active == RegionTool.Smear) listOf(x to y) else emptyList()
         return copy(
             markMenu = false,
+            reshaping = false,
             model = model.copy(
+                selected = null,
                 drag = RegionDrag(active, BoxHandle.Create, x, y, selection, x, y, points),
                 textAt = null,
             ),
+        )
+    }
+
+    private fun closeSelection(): RegionFlow =
+        copy(markMenu = false, reshaping = false, model = model.copy(selected = null, drag = null))
+
+    private fun startTransform(selection: PxRect, index: Int, mark: RegionMark, handle: BoxHandle, x: Float, y: Float): RegionFlow =
+        copy(
+            markMenu = false,
+            reshaping = reshaping && model.selected == index,
+            model = model.copy(
+                selected = index,
+                textAt = null,
+                drag = RegionDrag(toolOf(mark), handle, x, y, selection, x, y, markIndex = index, baseMark = mark),
+            ),
+        )
+
+    private fun moveExisting(drag: RegionDrag, x: Float, y: Float): RegionFlow {
+        val index = drag.markIndex ?: return this
+        val base = drag.baseMark ?: return this
+        val selection = drag.origin ?: model.selection ?: return this
+        val moved = transformMark(base, drag, x, y, selection) ?: return copy(model = model.copy(drag = drag.copy(x = x, y = y)))
+        val changed = moved != base
+        val history = if (changed && !reshaping) history + listOf(model.marks) else history
+        val marks = model.marks.toMutableList()
+        if (index in marks.indices) marks[index] = moved
+        return copy(
+            history = history,
+            reshaping = reshaping || changed,
+            model = model.copy(marks = marks, drag = drag.copy(x = x, y = y)),
         )
     }
 
@@ -339,43 +419,151 @@ internal data class RegionFlow(
         )
     }
 
-    private fun commitMark(drag: RegionDrag): EditorModel {
+    private fun finishMark(drag: RegionDrag): RegionFlow {
+        if (drag.markIndex != null) return copy(model = model.copy(drag = null))
         val selection = drag.origin
-        val marks = when (drag.tool) {
-            RegionTool.Mosaic -> marked(drag, model.marks, selection) { RegionMark.Mosaic(it) }
-            RegionTool.Box -> marked(drag, model.marks, selection) { RegionMark.Box(it) }
+        val before = model.marks
+        val added: RegionMark? = when (drag.tool) {
+            RegionTool.Mosaic -> {
+                val box = selection ?: return copy(model = model.copy(drag = null))
+                if (pathLength(drag.points) < MIN_MARK) null
+                else RegionMark.Mosaic(drag.points, brushRadius(brush, box))
+            }
+            RegionTool.Box -> markedOne(drag, selection)?.let { RegionMark.Box(it) }
+            RegionTool.Oval -> markedOne(drag, selection)?.let { RegionMark.Oval(it) }
             RegionTool.Smear -> {
-                val box = selection ?: return model.copy(drag = null)
-                if (pathLength(drag.points) < MIN_MARK) model.marks
-                else model.marks + RegionMark.Smear(drag.points, smearRadius(box))
+                val box = selection ?: return copy(model = model.copy(drag = null))
+                if (pathLength(drag.points) < MIN_MARK) null
+                else RegionMark.Smear(drag.points, smearRadius(box))
             }
             RegionTool.Arrow -> {
                 val far = hypot(drag.x - drag.startX, drag.y - drag.startY) >= MIN_MARK
-                if (far) model.marks + RegionMark.Arrow(drag.startX, drag.startY, drag.x, drag.y) else model.marks
+                if (far) RegionMark.Arrow(drag.startX, drag.startY, drag.x, drag.y) else null
             }
-            RegionTool.Text, null -> model.marks
+            RegionTool.Text, null -> null
         }
         val textAt = if (drag.tool == RegionTool.Text &&
             hypot(drag.x - drag.startX, drag.y - drag.startY) <= TEXT_TAP_PX &&
             selection?.contains(drag.startX.toInt(), drag.startY.toInt()) == true
         ) drag.startX to drag.startY else null
-        return model.copy(marks = marks, drag = null, textAt = textAt)
+        if (added == null) return copy(model = model.copy(drag = null, textAt = textAt))
+        val marks = before + added
+        val keepSelected = added is RegionMark.Box || added is RegionMark.Oval || added is RegionMark.Arrow
+        return copy(
+            history = history + listOf(before),
+            reshaping = false,
+            model = model.copy(marks = marks, drag = null, textAt = textAt, selected = if (keepSelected) marks.lastIndex else null),
+        )
     }
 
-    private fun marked(drag: RegionDrag, marks: List<RegionMark>, selection: PxRect?, build: (PxRect) -> RegionMark): List<RegionMark> {
-        val rect = rectInside(drag, selection)?.takeIf { it.width >= MIN_MARK && it.height >= MIN_MARK }
-        return if (rect == null) marks else marks + build(rect)
-    }
+    private fun markedOne(drag: RegionDrag, selection: PxRect?): PxRect? =
+        rectInside(drag, selection)?.takeIf { it.width >= MIN_MARK && it.height >= MIN_MARK }
 
     private fun previewRect(tool: RegionTool): PxRect? {
         val drag = model.drag ?: return null
-        if (drag.tool != tool) return null
+        if (drag.markIndex != null || drag.tool != tool) return null
         return rectInside(drag, drag.origin)
     }
 
     companion object {
         fun start(bitmapW: Int, bitmapH: Int) = RegionFlow(model = EditorModel(bitmapW, bitmapH))
     }
+}
+
+internal fun brushRadius(fraction: Float, crop: PxRect): Float {
+    val side = min(crop.width, crop.height).toFloat()
+    val minR = (side * 0.012f).coerceAtLeast(3f)
+    val maxR = (side * 0.16f).coerceAtLeast(minR + 8f)
+    return minR + (maxR - minR) * fraction.coerceIn(0f, 1f)
+}
+
+internal data class ArrowHead(val tipX: Float, val tipY: Float, val leftX: Float, val leftY: Float, val rightX: Float, val rightY: Float)
+
+/** 箭头终点上的三角箭头。底边两点离开箭杆，避免画成一条直线。 */
+internal fun arrowHead(x1: Float, y1: Float, x2: Float, y2: Float, length: Float = 28f): ArrowHead? {
+    val dx = x2 - x1
+    val dy = y2 - y1
+    val len = hypot(dx, dy)
+    if (len < 1f) return null
+    val ux = dx / len
+    val uy = dy / len
+    val head = length.coerceAtMost(len * 0.45f).coerceAtLeast(8f)
+    val spread = head * 0.55f
+    return ArrowHead(
+        tipX = x2,
+        tipY = y2,
+        leftX = x2 - ux * head - uy * spread,
+        leftY = y2 - uy * head + ux * spread,
+        rightX = x2 - ux * head + uy * spread,
+        rightY = y2 - uy * head - ux * spread,
+    )
+}
+
+private fun toolOf(mark: RegionMark): RegionTool? = when (mark) {
+    is RegionMark.Mosaic -> RegionTool.Mosaic
+    is RegionMark.Box -> RegionTool.Box
+    is RegionMark.Oval -> RegionTool.Oval
+    is RegionMark.Smear -> RegionTool.Smear
+    is RegionMark.Arrow -> RegionTool.Arrow
+    is RegionMark.Label -> RegionTool.Text
+}
+
+private fun transformMark(base: RegionMark, drag: RegionDrag, x: Float, y: Float, bounds: PxRect): RegionMark? {
+    val dx = x - drag.startX
+    val dy = y - drag.startY
+    return when (base) {
+        is RegionMark.Box -> RegionMark.Box(transformRect(base.rect, drag, x, y, bounds))
+        is RegionMark.Oval -> RegionMark.Oval(transformRect(base.rect, drag, x, y, bounds))
+        is RegionMark.Arrow -> when (drag.handle) {
+            BoxHandle.Start -> RegionMark.Arrow(x, y, base.x2, base.y2)
+            BoxHandle.End -> RegionMark.Arrow(base.x1, base.y1, x, y)
+            else -> RegionMark.Arrow(base.x1 + dx, base.y1 + dy, base.x2 + dx, base.y2 + dy)
+        }
+        else -> null
+    }
+}
+
+private fun transformRect(origin: PxRect, drag: RegionDrag, x: Float, y: Float, bounds: PxRect): PxRect = when (drag.handle) {
+    BoxHandle.Move -> {
+        val dx = (x - drag.startX).roundToInt().coerceIn(bounds.l - origin.l, bounds.r - origin.r)
+        val dy = (y - drag.startY).roundToInt().coerceIn(bounds.t - origin.t, bounds.b - origin.b)
+        PxRect(origin.l + dx, origin.t + dy, origin.r + dx, origin.b + dy)
+    }
+    else -> resize(origin, drag.handle, x, y, bounds)
+}
+
+internal fun hitMark(mark: RegionMark, map: FrameMap, vx: Float, vy: Float, handlePx: Float): BoxHandle? = when (mark) {
+    is RegionMark.Box -> hitBox(mark.rect, map, vx, vy, handlePx).takeUnless { it == BoxHandle.Create }
+    is RegionMark.Oval -> hitBox(mark.rect, map, vx, vy, handlePx).takeUnless { it == BoxHandle.Create }
+    is RegionMark.Arrow -> hitArrow(mark, map, vx, vy, handlePx)
+    else -> null
+}
+
+private fun hitTopShape(marks: List<RegionMark>, map: FrameMap, vx: Float, vy: Float, handlePx: Float): Pair<Int, BoxHandle>? {
+    for (index in marks.indices.reversed()) {
+        val handle = hitMark(marks[index], map, vx, vy, handlePx) ?: continue
+        if (handle == BoxHandle.Move || handle == BoxHandle.Start || handle == BoxHandle.End) return index to handle
+        return index to handle
+    }
+    return null
+}
+
+private fun hitArrow(mark: RegionMark.Arrow, map: FrameMap, vx: Float, vy: Float, handlePx: Float): BoxHandle? {
+    val (x1, y1) = map.bitmapToView(mark.x1, mark.y1)
+    val (x2, y2) = map.bitmapToView(mark.x2, mark.y2)
+    if (hypot(vx - x2, vy - y2) <= handlePx) return BoxHandle.End
+    if (hypot(vx - x1, vy - y1) <= handlePx) return BoxHandle.Start
+    if (segmentDistance(vx, vy, x1, y1, x2, y2) <= handlePx) return BoxHandle.Move
+    return null
+}
+
+private fun segmentDistance(px: Float, py: Float, x1: Float, y1: Float, x2: Float, y2: Float): Float {
+    val dx = x2 - x1
+    val dy = y2 - y1
+    val len2 = dx * dx + dy * dy
+    if (len2 <= 1f) return hypot(px - x1, py - y1)
+    val t = (((px - x1) * dx + (py - y1) * dy) / len2).coerceIn(0f, 1f)
+    return hypot(px - (x1 + dx * t), py - (y1 + dy * t))
 }
 
 internal fun smearRadius(selection: PxRect): Float {

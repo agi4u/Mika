@@ -278,7 +278,8 @@
     <string name="region_capture_edit">تعديل</string>
     <string name="region_capture_mosaic">تمويه</string>
     <string name="region_capture_mark">علامة</string>
-    <string name="region_capture_box">إطار</string>
+    <string name="region_capture_box">مربع</string>
+    <string name="region_capture_circle">دائرة</string>
     <string name="region_capture_arrow">سهم</string>
     <string name="region_capture_text">نص</string>
     <string name="region_capture_text_hint">اكتب نصًا</string>

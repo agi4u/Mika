@@ -322,6 +322,7 @@
     <string name="region_capture_mosaic">Khảm</string>
     <string name="region_capture_mark">Đánh dấu</string>
     <string name="region_capture_box">Khung</string>
+    <string name="region_capture_circle">Vòng tròn</string>
     <string name="region_capture_arrow">Mũi tên</string>
     <string name="region_capture_text">Chữ</string>
     <string name="region_capture_text_hint">Nhập chữ</string>

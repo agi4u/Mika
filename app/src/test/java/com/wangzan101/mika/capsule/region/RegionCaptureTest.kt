@@ -207,16 +207,20 @@ class RegionCaptureTest {
 
         flow = flow.pick(RegionTool.Mosaic)
         assertEquals(RegionTool.Mosaic, flow.tool)
-        flow = flow.pointerDown(map, 50f, 50f, 12f)
-        flow = flow.pointerMove(map, 80f, 90f)
+        assertNull(flow.model.selected)
+        flow = flow.pointerDown(map, 70f, 20f, 12f)
+        flow = flow.pointerMove(map, 90f, 40f)
         assertEquals(1, flow.model.marks.size)
         assertNotNull(flow.previewMosaic())
         flow = flow.pointerUp(map)
         assertNull(flow.previewMosaic())
         flow = flow.pick(RegionTool.Arrow)
-        flow = flow.pointerDown(map, 12f, 12f, 12f)
-        flow = flow.pointerMove(map, 60f, 70f)
+        flow = flow.pointerDown(map, 55f, 55f, 12f)
+        flow = flow.pointerMove(map, 80f, 85f)
+        assertNotNull(flow.previewArrow())
+        assertEquals(2, flow.model.marks.size)
         flow = flow.pointerUp(map)
+        assertNull(flow.previewArrow())
         assertEquals(3, flow.model.marks.size)
         assertTrue(flow.model.marks[0] is RegionMark.Box)
         assertTrue(flow.model.marks[1] is RegionMark.Mosaic)
@@ -224,7 +228,7 @@ class RegionCaptureTest {
         assertTrue(flow.model.marks.all { mark ->
             val rect = when (mark) {
                 is RegionMark.Box -> mark.rect
-                is RegionMark.Mosaic -> mark.rect
+                is RegionMark.Mosaic -> PxRect(0, 0, 100, 100)
                 is RegionMark.Arrow -> PxRect(
                     minOf(mark.x1, mark.x2).toInt(), minOf(mark.y1, mark.y2).toInt(),
                     maxOf(mark.x1, mark.x2).toInt() + 1, maxOf(mark.y1, mark.y2).toInt() + 1,
@@ -233,7 +237,7 @@ class RegionCaptureTest {
             }
             PxRect(0, 0, 100, 100).contains(rect, tolerance = 2)
         })
-        assertEquals(listOf(RegionTool.Box, RegionTool.Arrow), editorMarkTools)
+        assertEquals(listOf(RegionTool.Box, RegionTool.Oval, RegionTool.Arrow), editorMarkTools)
         assertFalse(editorMarkTools.contains(RegionTool.Smear))
         assertEquals(PxRect(0, 0, 100, 100), confirmedCrop(flow.model))
         assertEquals(RegionDelivery.Pending, regionDelivery(RegionEdit(flow.model.selection!!, flow.model.marks)))
@@ -296,6 +300,89 @@ class RegionCaptureTest {
         assertEquals(70f, y2, 0.6f)
     }
 
+    @Test fun circleArrowHeadAndBrushSizeStayOnTheCrop() {
+        val map = FrameMap.of(200, 400, 200, 400)
+        var flow = RegionFlow(
+            stage = RegionStage.Selected,
+            model = EditorModel(200, 400, selection = PxRect(0, 0, 160, 160)),
+            hintConsumed = true,
+        ).edit().pick(RegionTool.Oval)
+        flow = flow.pointerDown(map, 30f, 40f, 12f)
+        flow = flow.pointerMove(map, 90f, 110f)
+        assertNotNull(flow.previewOval())
+        assertTrue(flow.model.marks.isEmpty())
+        flow = flow.pointerUp(map)
+        val oval = flow.model.marks.single() as RegionMark.Oval
+        assertNull(flow.previewOval())
+        assertEquals(0, flow.model.selected)
+        assertTrue(PxRect(0, 0, 160, 160).contains(oval.rect))
+        val head = arrowHead(0f, 0f, 100f, 0f)
+        assertNotNull(head)
+        assertEquals(100f, head!!.tipX, 0.1f)
+        assertTrue(kotlin.math.abs(head.leftY) > 4f)
+        assertTrue(kotlin.math.abs(head.rightY) > 4f)
+        val mid = brushRadius(0.5f, PxRect(0, 0, 160, 160))
+        flow = flow.setBrush(1f).pick(RegionTool.Mosaic)
+        flow = flow.pointerDown(map, 20f, 20f, 12f)
+        flow = flow.pointerMove(map, 80f, 30f)
+        flow = flow.pointerUp(map)
+        val stroke = flow.model.marks.last() as RegionMark.Mosaic
+        assertTrue(stroke.radius > mid)
+        val sw = 8
+        val pixels = IntArray(sw * sw) { 0xFF00FF00.toInt() }
+        pixels[1 * sw + 1] = 0xFF000000.toInt()
+        pixels[1 * sw + 2] = 0xFFFFFFFF.toInt()
+        pixels[2 * sw + 1] = 0xFF000000.toInt()
+        pixels[2 * sw + 2] = 0xFFFFFFFF.toInt()
+        val painted = mosaicStrokePixels(pixels, sw, sw, listOf(1.5f to 1.5f, 2.5f to 1.5f), radius = 1.2f)
+        val flat = painted[1 * sw + 1]
+        assertNotEquals(0xFF000000.toInt(), flat)
+        assertNotEquals(0xFFFFFFFF.toInt(), flat)
+        assertNotEquals(0xFF00FF00.toInt(), flat)
+        assertEquals(0xFF00FF00.toInt(), painted[7 * sw + 7])
+        val centroidY = (head.leftY + head.rightY + head.tipY) / 3f
+        assertEquals(0f, centroidY, 0.1f)
+        assertTrue(kotlin.math.abs(head.leftY - head.tipY) > 4f)
+    }
+
+    @Test fun movingAShapeIsASingleUndoStep() {
+        val map = FrameMap.of(200, 400, 200, 400)
+        var flow = RegionFlow(
+            stage = RegionStage.Editing,
+            tool = RegionTool.Box,
+            model = EditorModel(200, 400, selection = PxRect(0, 0, 180, 180)),
+            hintConsumed = true,
+        )
+        flow = flow.pointerDown(map, 20f, 20f, 16f)
+        flow = flow.pointerMove(map, 80f, 90f)
+        flow = flow.pointerUp(map)
+        val original = flow.model.marks
+        flow = flow.pointerDown(map, 50f, 50f, 16f)
+        assertEquals(BoxHandle.Move, flow.model.drag?.handle)
+        flow = flow.pointerMove(map, 70f, 60f)
+        val during = flow.model.marks.single() as RegionMark.Box
+        assertTrue(during.rect.l > (original.single() as RegionMark.Box).rect.l)
+        assertNull(flow.previewBox())
+        flow = flow.pointerUp(map)
+        assertEquals(during, flow.model.marks.single())
+        val moved = flow.model.marks.single() as RegionMark.Box
+        flow = flow.pointerDown(map, moved.rect.r.toFloat(), moved.rect.b.toFloat(), 16f)
+        assertEquals(BoxHandle.SE, flow.model.drag?.handle)
+        flow = flow.pointerMove(map, moved.rect.r + 24f, moved.rect.b + 16f)
+        flow = flow.pointerUp(map)
+        val resized = flow.model.marks.single() as RegionMark.Box
+        assertTrue(resized.rect.r > moved.rect.r)
+        assertTrue(resized.rect.b > moved.rect.b)
+        assertEquals(2, flow.history.size)
+        assertEquals(0, flow.model.selected)
+        assertTrue(flow.model.marks.all { it is RegionMark.Box })
+        flow = flow.pick(RegionTool.Arrow)
+        assertNull(flow.model.selected)
+        flow = flow.undo()
+        assertEquals(original, flow.model.marks)
+        assertNull(flow.model.selected)
+    }
+
     @Test fun doneStagesAPendingPictureAndCancelRestoresTheDraft() {
         val crop = PxRect(10, 20, 120, 200)
         val edit = RegionEdit(crop, emptyList())
@@ -350,7 +437,7 @@ class RegionCaptureTest {
         assertNotEquals(normalize(140, 2000), inside.y)
         assertTrue(keptOnly.second)
 
-        val covered = RegionText.apply(spans, listOf(RegionMark.Mosaic(PxRect(0, 90, 220, 360))), crop)
+        val covered = RegionText.apply(spans, listOf(RegionMark.Mosaic(listOf(110f to 220f), radius = 160f)), crop)
         assertFalse(covered.first.any { it.text == "选区内" || it.text == "支付成功" || it.text == "38元" || it.text == "认出来的" })
         assertFalse(covered.first.any { it.text.contains("支付成功 38") })
         assertFalse(covered.second)
@@ -358,7 +445,7 @@ class RegionCaptureTest {
         val noted = RegionText.apply(
             spans,
             listOf(
-                RegionMark.Mosaic(PxRect(0, 90, 220, 360)),
+                RegionMark.Mosaic(listOf(110f to 220f), radius = 160f),
                 RegionMark.Label("补一句", PxRect(240, 100, 320, 140)),
             ),
             crop,

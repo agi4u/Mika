@@ -214,6 +214,7 @@
     <string name="region_capture_mosaic">Mosaik</string>
     <string name="region_capture_mark">Tanda</string>
     <string name="region_capture_box">Kotak</string>
+    <string name="region_capture_circle">Lingkaran</string>
     <string name="region_capture_arrow">Panah</string>
     <string name="region_capture_text">Teks</string>
     <string name="region_capture_text_hint">Ketik teks</string>

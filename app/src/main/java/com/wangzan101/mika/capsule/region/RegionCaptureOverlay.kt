@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -92,6 +93,7 @@ internal object RegionCopy {
     val mosaic: String get() = tr(R.string.region_capture_mosaic)
     val mark: String get() = tr(R.string.region_capture_mark)
     val box: String get() = tr(R.string.region_capture_box)
+    val circle: String get() = tr(R.string.region_capture_circle)
     val arrow: String get() = tr(R.string.region_capture_arrow)
     val undo: String get() = tr(R.string.region_capture_undo)
     val text: String get() = tr(R.string.region_capture_text)
@@ -116,7 +118,7 @@ internal fun RegionCaptureOverlay(
 ) {
     val initial = remember(bitmap.width, bitmap.height) { RegionFlow.start(bitmap.width, bitmap.height) }
     var flow by remember(bitmap.width, bitmap.height) { mutableStateOf(initial) }
-    val holder = remember(bitmap.width, bitmap.height) { FlowHolder(initial) }
+    val holder = remember(bitmap.width, bitmap.height) { DrawnFlow(initial) }
     val clock = remember(bitmap.width, bitmap.height) { HintClock() }
     var closed by remember { mutableStateOf(false) }
     val sizes = remember(bitmap.width, bitmap.height) { SizeHolder() }
@@ -193,9 +195,10 @@ internal fun RegionCaptureOverlay(
                 insetBottom = bottom,
                 onFlow = { if (!closed) publish(it) },
                 onDone = {
-                    val crop = confirmedCrop(flow.model) ?: return@CropEditor
-                    if (regionDelivery(RegionEdit(crop, flow.model.marks)) != RegionDelivery.Pending) return@CropEditor
-                    finish { onConfirm(RegionEdit(crop, flow.model.marks)) }
+                    val current = holder.flow
+                    val crop = confirmedCrop(current.model) ?: return@CropEditor
+                    if (regionDelivery(RegionEdit(crop, current.model.marks)) != RegionDelivery.Pending) return@CropEditor
+                    finish { onConfirm(RegionEdit(crop, current.model.marks)) }
                 },
             )
         } else {
@@ -214,8 +217,8 @@ internal fun RegionCaptureOverlay(
         if (flow.model.textAt != null) {
             TextEntry(
                 Modifier.align(Alignment.TopCenter).padding(top = top + 52.dp, start = 16.dp, end = 16.dp),
-                onPlace = { publish(flow.placeText(it, textPx)) },
-                onDismiss = { publish(flow.dismissText()) },
+                onPlace = { publish(holder.flow.placeText(it, textPx)) },
+                onDismiss = { publish(holder.flow.dismissText()) },
             )
         }
         val showBar = flow.chrome == RegionChrome.Actions
@@ -233,19 +236,23 @@ internal fun RegionCaptureOverlay(
         ) {
             RegionBar(
                 Modifier.padding(start = 8.dp, end = 8.dp, bottom = bottom + 18.dp),
-                onRedraw = { publish(flow.redraw()) },
-                onEdit = { publish(flow.edit()) },
+                onRedraw = { publish(holder.flow.redraw()) },
+                onEdit = { publish(holder.flow.edit()) },
                 onDone = {
-                    val crop = confirmedCrop(flow.model) ?: return@RegionBar
-                    if (regionDelivery(RegionEdit(crop, flow.model.marks)) != RegionDelivery.Pending) return@RegionBar
-                    finish { onConfirm(RegionEdit(crop, flow.model.marks)) }
+                    val current = holder.flow
+                    val crop = confirmedCrop(current.model) ?: return@RegionBar
+                    if (regionDelivery(RegionEdit(crop, current.model.marks)) != RegionDelivery.Pending) return@RegionBar
+                    finish { onConfirm(RegionEdit(crop, current.model.marks)) }
                 },
             )
         }
     }
 }
 
-private class FlowHolder(var flow: RegionFlow)
+/** 绘制阶段直接读这份状态，手指移动就会重画，不用等下一次手势。 */
+private class DrawnFlow(initial: RegionFlow) {
+    var flow by mutableStateOf(initial)
+}
 
 private class SizeHolder(var width: Int = 0, var height: Int = 0)
 
@@ -293,8 +300,8 @@ private fun ShadeCanvas(
     onFlow: (RegionFlow) -> Unit,
 ) {
     val elapsed = clock.elapsed
-    val holder = remember(bitmap.width, bitmap.height) { FlowHolder(flow) }
-    holder.flow = flow
+    val drawn = remember(bitmap.width, bitmap.height) { DrawnFlow(flow) }
+    drawn.flow = flow
     val report = rememberUpdatedState(onFlow)
     Canvas(
         Modifier.fillMaxSize().pointerInput(bitmap.width, bitmap.height) {
@@ -303,19 +310,19 @@ private fun ShadeCanvas(
             awaitEachGesture {
                 val down = awaitFirstDown()
                 fun apply(next: RegionFlow) {
-                    holder.flow = next
+                    drawn.flow = next
                     report.value(next)
                 }
-                apply(holder.flow.pointerDown(map(), down.position.x, down.position.y, handle))
+                apply(drawn.flow.pointerDown(map(), down.position.x, down.position.y, handle))
                 down.consume()
                 while (true) {
                     val event = awaitPointerEvent()
                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
                     if (!change.pressed) {
-                        apply(holder.flow.pointerUp(map()))
+                        apply(drawn.flow.pointerUp(map()))
                         break
                     }
-                    apply(holder.flow.pointerMove(map(), change.position.x, change.position.y))
+                    apply(drawn.flow.pointerMove(map(), change.position.x, change.position.y))
                     change.consume()
                 }
             }
@@ -323,18 +330,20 @@ private fun ShadeCanvas(
     ) {
         if (bitmap.isRecycled) return@Canvas
         val map = FrameMap.of(size.width.toInt(), size.height.toInt(), bitmap.width, bitmap.height)
-        val hint = holder.flow.hintFrame(elapsed, size.width.toInt(), size.height.toInt())
-        val selection = holder.flow.model.selection
+        val shown = drawn.flow
+        val hint = shown.hintFrame(elapsed, size.width.toInt(), size.height.toInt())
+        val selection = shown.model.selection
         val hole = if (selection != null && hint == null) map.viewRectOf(selection) else null
         val dim = Color(0xFF141414).copy(alpha = 0.48f)
         dimBands(size.width, size.height, insetTopPx.toFloat(), hole).forEach { band ->
             drawRect(dim, topLeft = Offset(band.l, band.t), size = Size(band.r - band.l, band.b - band.t))
         }
-        holder.flow.model.marks.forEach { drawMark(map, it) }
-        holder.flow.previewMosaic()?.let { drawMosaic(map, it) }
-        holder.flow.previewBox()?.let { drawBoxMark(map, it) }
-        holder.flow.previewSmear()?.let { drawSmear(map, it) }
-        holder.flow.previewArrow()?.let { drawArrow(map, it) }
+        shown.model.marks.forEach { drawMark(map, it) }
+        shown.previewMosaic()?.let { drawMosaicStroke(map, it) }
+        shown.previewBox()?.let { drawBoxMark(map, it) }
+        shown.previewOval()?.let { drawOvalMark(map, it) }
+        shown.previewSmear()?.let { drawSmear(map, it) }
+        shown.previewArrow()?.let { drawArrow(map, it) }
         if (selection != null && hint == null) drawSelection(map.viewRectOf(selection), handles = true, alpha = 1f)
         if (hint != null) {
             drawSelection(
@@ -350,12 +359,41 @@ private fun ShadeCanvas(
 
 private fun DrawScope.drawMark(map: FrameMap, mark: RegionMark) {
     when (mark) {
-        is RegionMark.Mosaic -> drawMosaic(map, mark.rect)
+        is RegionMark.Mosaic -> drawMosaicStroke(map, mark)
         is RegionMark.Box -> drawBoxMark(map, mark.rect)
+        is RegionMark.Oval -> drawOvalMark(map, mark.rect)
         is RegionMark.Smear -> drawSmear(map, mark)
         is RegionMark.Arrow -> drawArrow(map, mark)
         is RegionMark.Label -> drawLabel(map, mark)
     }
+}
+
+private fun DrawScope.drawShapeHandles(map: FrameMap, flow: RegionFlow) {
+    val index = flow.model.selected ?: return
+    val mark = flow.model.marks.getOrNull(index) ?: return
+    val points = when (mark) {
+        is RegionMark.Box -> handlePoints(map.viewRectOf(mark.rect))
+        is RegionMark.Oval -> handlePoints(map.viewRectOf(mark.rect))
+        is RegionMark.Arrow -> {
+            val start = map.bitmapToView(mark.x1, mark.y1)
+            val end = map.bitmapToView(mark.x2, mark.y2)
+            listOf(start, end)
+        }
+        else -> return
+    }
+    points.forEach { (x, y) ->
+        drawCircle(Color.White, 7.dp.toPx(), Offset(x, y))
+        drawCircle(Color(0xFF222222), 7.dp.toPx(), Offset(x, y), style = Stroke(width = 1.5.dp.toPx()))
+    }
+}
+
+private fun handlePoints(view: ViewRect): List<Pair<Float, Float>> {
+    val cx = (view.l + view.r) / 2f
+    val cy = (view.t + view.b) / 2f
+    return listOf(
+        view.l to view.t, cx to view.t, view.r to view.t,
+        view.r to cy, view.r to view.b, cx to view.b, view.l to view.b, view.l to cy,
+    )
 }
 
 private fun DrawScope.drawSelection(view: ViewRect, handles: Boolean, alpha: Float) {
@@ -395,33 +433,37 @@ private fun DrawScope.drawSelection(view: ViewRect, handles: Boolean, alpha: Flo
     }
 }
 
-private fun DrawScope.drawMosaic(map: FrameMap, rect: PxRect) {
-    val view = map.viewRectOf(rect)
-    val block = (mosaicBlock(rect.width, rect.height) * map.scale).coerceAtLeast(16.dp.toPx())
-    var y = view.t
-    var row = 0
-    while (y < view.b) {
-        var x = view.l
-        var col = 0
-        while (x < view.r) {
-            val bw = minOf(block, view.r - x)
-            val bh = minOf(block, view.b - y)
-            val shade = if ((row + col) % 2 == 0) Color(0xFFBDBDBD) else Color(0xFF8A8A8A)
-            drawRect(shade, topLeft = Offset(x, y), size = Size(bw, bh))
-            x += block
-            col++
-        }
-        y += block
-        row++
+private val MarkInk = Color(0xFFE23B2F)
+
+private fun DrawScope.drawMosaicStroke(map: FrameMap, mark: RegionMark.Mosaic) {
+    if (mark.points.isEmpty()) return
+    if (mark.points.size == 1) {
+        val (x, y) = mark.points[0]
+        val (vx, vy) = map.bitmapToView(x, y)
+        val radius = (mark.radius * map.scale).coerceAtLeast(2.dp.toPx())
+        drawCircle(Color(0xFF8A8A8A), radius, Offset(vx, vy))
+        return
     }
+    val path = Path()
+    mark.points.forEachIndexed { index, (x, y) ->
+        val (vx, vy) = map.bitmapToView(x, y)
+        if (index == 0) path.moveTo(vx, vy) else path.lineTo(vx, vy)
+    }
+    val width = (mark.radius * 2f * map.scale).coerceAtLeast(4.dp.toPx())
+    drawPath(path, Color(0xFF8A8A8A), style = Stroke(width, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    drawPath(path, Color(0xFFBDBDBD), style = Stroke(width * 0.55f, cap = StrokeCap.Round, join = StrokeJoin.Round))
 }
 
 private fun DrawScope.drawBoxMark(map: FrameMap, rect: PxRect) {
     val view = map.viewRectOf(rect)
     val topLeft = Offset(view.l, view.t)
     val size = Size(view.r - view.l, view.b - view.t)
-    drawRect(Color.Black, topLeft, size, style = Stroke(width = 5.dp.toPx()))
-    drawRect(Color.White, topLeft, size, style = Stroke(width = 2.5.dp.toPx()))
+    drawRect(MarkInk, topLeft, size, style = Stroke(width = 3.dp.toPx()))
+}
+
+private fun DrawScope.drawOvalMark(map: FrameMap, rect: PxRect) {
+    val view = map.viewRectOf(rect)
+    drawOval(MarkInk, Offset(view.l, view.t), Size(view.r - view.l, view.b - view.t), style = Stroke(width = 3.dp.toPx()))
 }
 
 private fun DrawScope.drawSmear(map: FrameMap, smear: RegionMark.Smear) {
@@ -458,8 +500,15 @@ private fun DrawScope.drawLabel(map: FrameMap, label: RegionMark.Label) {
 private fun DrawScope.drawArrow(map: FrameMap, arrow: RegionMark.Arrow) {
     val (x1, y1) = map.bitmapToView(arrow.x1, arrow.y1)
     val (x2, y2) = map.bitmapToView(arrow.x2, arrow.y2)
-    drawLine(Color.Black, Offset(x1, y1), Offset(x2, y2), strokeWidth = 8.dp.toPx(), cap = StrokeCap.Round)
-    drawLine(Color.White, Offset(x1, y1), Offset(x2, y2), strokeWidth = 4.dp.toPx(), cap = StrokeCap.Round)
+    val head = arrowHead(x1, y1, x2, y2, length = 18.dp.toPx()) ?: return
+    drawLine(MarkInk, Offset(x1, y1), Offset((head.leftX + head.rightX) / 2f, (head.leftY + head.rightY) / 2f), strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round)
+    val path = Path().apply {
+        moveTo(head.tipX, head.tipY)
+        lineTo(head.leftX, head.leftY)
+        lineTo(head.rightX, head.rightY)
+        close()
+    }
+    drawPath(path, MarkInk)
 }
 
 @Composable
@@ -503,8 +552,8 @@ private fun CropEditor(
     onDone: () -> Unit,
 ) {
     val crop = flow.model.selection
-    val holder = remember(bitmap.width, bitmap.height) { FlowHolder(flow) }
-    holder.flow = flow
+    val drawn = remember(bitmap.width, bitmap.height) { DrawnFlow(flow) }
+    drawn.flow = flow
     val report = rememberUpdatedState(onFlow)
     Box(Modifier.fillMaxSize().background(Color(0xFF161616)).testTag("region-editor")) {
         if (crop != null) {
@@ -524,19 +573,19 @@ private fun CropEditor(
                     awaitEachGesture {
                         val down = awaitFirstDown()
                         fun apply(next: RegionFlow) {
-                            holder.flow = next
+                            drawn.flow = next
                             report.value(next)
                         }
-                        apply(holder.flow.pointerDown(map(), down.position.x, down.position.y, handle))
+                        apply(drawn.flow.pointerDown(map(), down.position.x, down.position.y, handle))
                         down.consume()
                         while (true) {
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             if (!change.pressed) {
-                                apply(holder.flow.pointerUp(map()))
+                                apply(drawn.flow.pointerUp(map()))
                                 break
                             }
-                            apply(holder.flow.pointerMove(map(), change.position.x, change.position.y))
+                            apply(drawn.flow.pointerMove(map(), change.position.x, change.position.y))
                             change.consume()
                         }
                     }
@@ -555,30 +604,42 @@ private fun CropEditor(
                     dstOffset = IntOffset(dst.l.toInt(), dst.t.toInt()),
                     dstSize = IntSize(dst.width.toInt().coerceAtLeast(1), dst.height.toInt().coerceAtLeast(1)),
                 )
-                holder.flow.model.marks.forEach { drawMark(map, it) }
-                holder.flow.previewMosaic()?.let { drawMosaic(map, it) }
-                holder.flow.previewBox()?.let { drawBoxMark(map, it) }
-                holder.flow.previewArrow()?.let { drawArrow(map, it) }
+                val shown = drawn.flow
+                shown.model.marks.forEach { drawMark(map, it) }
+                shown.previewMosaic()?.let { drawMosaicStroke(map, it) }
+                shown.previewBox()?.let { drawBoxMark(map, it) }
+                shown.previewOval()?.let { drawOvalMark(map, it) }
+                shown.previewArrow()?.let { drawArrow(map, it) }
+                drawShapeHandles(map, shown)
             }
         }
         Text(
             RegionCopy.cancel,
             Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = insetTop + 4.dp)
                 .testTag("region-editor-cancel")
-                .clickable(role = Role.Button) { onFlow(flow.discardEdit()) }
+                .clickable(role = Role.Button) { onFlow(drawn.flow.discardEdit()) }
                 .semantics { contentDescription = RegionCopy.cancel }
                 .padding(12.dp),
             color = Color.White,
             fontSize = 16.sp,
         )
-        EditorBar(
-            Modifier.align(Alignment.BottomCenter).padding(start = 8.dp, end = 8.dp, bottom = insetBottom + 12.dp),
-            flow = flow,
-            onToggleMark = { onFlow(flow.toggleMarkMenu()) },
-            onTool = { onFlow(flow.pick(it)) },
-            onUndo = { onFlow(flow.undo()) },
+        Column(Modifier.align(Alignment.BottomCenter).padding(start = 8.dp, end = 8.dp, bottom = insetBottom + 12.dp)) {
+            if (flow.tool == RegionTool.Mosaic) {
+                Slider(
+                    value = flow.brush,
+                    onValueChange = { onFlow(drawn.flow.setBrush(it)) },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).testTag("region-brush"),
+                )
+            }
+            EditorBar(
+                Modifier,
+                flow = flow,
+                onToggleMark = { onFlow(drawn.flow.toggleMarkMenu()) },
+                onTool = { onFlow(drawn.flow.pick(it)) },
+                onUndo = { onFlow(drawn.flow.undo()) },
             onDone = onDone,
-        )
+            )
+        }
     }
 }
 
@@ -605,7 +666,7 @@ private fun EditorBar(
         }
         RoundTool(
             RegionCopy.undo, "region-undo", MikaIcons.Undo,
-            on = false, primary = false, enabled = flow.model.marks.isNotEmpty(), onClick = onUndo,
+            on = false, primary = false, enabled = flow.canUndo, onClick = onUndo,
         )
         RoundTool(RegionCopy.done, "region-done", MikaIcons.Check, on = false, primary = true, onClick = onDone)
     }
@@ -613,20 +674,19 @@ private fun EditorBar(
 
 @Composable
 private fun MarkTool(flow: RegionFlow, onToggle: () -> Unit, onTool: (RegionTool) -> Unit) {
-    val active = flow.markMenu || flow.tool == RegionTool.Box || flow.tool == RegionTool.Arrow
+    val active = flow.markMenu || flow.tool in editorMarkTools
     Box(Modifier.width(64.dp), contentAlignment = Alignment.BottomCenter) {
         if (flow.markMenu) {
-            Column(Modifier.align(Alignment.BottomCenter).offset(y = (-78).dp).width(140.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.align(Alignment.BottomCenter).offset(y = (-78).dp).width(210.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(
                     Modifier.clip(RoundedCornerShape(18.dp)).background(Color(0xF01C1C1C))
                         .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
                         .padding(horizontal = 8.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    editorMarkTools.forEach { tool ->
-                        if (tool == RegionTool.Box) PopItem(RegionCopy.box, "region-mark-box", MikaIcons.Frame) { onTool(tool) }
-                        if (tool == RegionTool.Arrow) PopItem(RegionCopy.arrow, "region-mark-arrow", MikaIcons.Arrow) { onTool(tool) }
-                    }
+                    PopItem(RegionCopy.box, "region-mark-box", MikaIcons.Frame) { onTool(RegionTool.Box) }
+                    PopItem(RegionCopy.circle, "region-mark-circle", MikaIcons.Ring) { onTool(RegionTool.Oval) }
+                    PopItem(RegionCopy.arrow, "region-mark-arrow", MikaIcons.Arrow) { onTool(RegionTool.Arrow) }
                 }
                 Box(
                     Modifier.size(10.dp).offset(y = (-6).dp).graphicsLayer { rotationZ = 45f }.background(Color(0xF01C1C1C)),

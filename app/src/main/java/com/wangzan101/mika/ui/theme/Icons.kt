@@ -288,6 +288,8 @@ object MikaIcons {
         "M15.2 12.2 L19.5 6.5",
         "M15 6.5 h4.5 v4.5",
     )
+    /** 区域截图:圆圈。 */
+    val Ring = stroke("ring", "M4.5 12 a7.5 7.5 0 1 0 15 0 a7.5 7.5 0 1 0 -15 0")
     /** 区域截图:在选区上画圆角矩形。 */
     val Frame = stroke(
         "frame",

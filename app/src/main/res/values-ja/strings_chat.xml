@@ -213,7 +213,8 @@
     <string name="region_capture_edit">編集</string>
     <string name="region_capture_mosaic">モザイク</string>
     <string name="region_capture_mark">マーク</string>
-    <string name="region_capture_box">枠</string>
+    <string name="region_capture_box">四角</string>
+    <string name="region_capture_circle">円</string>
     <string name="region_capture_arrow">矢印</string>
     <string name="region_capture_text">文字</string>
     <string name="region_capture_text_hint">文字を入力</string>

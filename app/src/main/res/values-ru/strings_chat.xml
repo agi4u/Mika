@@ -253,6 +253,7 @@
     <string name="region_capture_mosaic">Мозаика</string>
     <string name="region_capture_mark">Пометка</string>
     <string name="region_capture_box">Рамка</string>
+    <string name="region_capture_circle">Круг</string>
     <string name="region_capture_arrow">Стрелка</string>
     <string name="region_capture_text">Текст</string>
     <string name="region_capture_text_hint">Введите текст</string>

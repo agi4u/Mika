@@ -227,6 +227,7 @@
     <string name="region_capture_mosaic">Mosaic</string>
     <string name="region_capture_mark">Mark</string>
     <string name="region_capture_box">Box</string>
+    <string name="region_capture_circle">Circle</string>
     <string name="region_capture_arrow">Arrow</string>
     <string name="region_capture_text">Text</string>
     <string name="region_capture_text_hint">Type text</string>

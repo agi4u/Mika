@@ -227,6 +227,7 @@
     <string name="region_capture_mosaic">Mozaik</string>
     <string name="region_capture_mark">İşaret</string>
     <string name="region_capture_box">Kutu</string>
+    <string name="region_capture_circle">Daire</string>
     <string name="region_capture_arrow">Ok</string>
     <string name="region_capture_text">Metin</string>
     <string name="region_capture_text_hint">Metin yazın</string>

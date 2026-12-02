@@ -213,7 +213,8 @@
     <string name="region_capture_edit">편집</string>
     <string name="region_capture_mosaic">모자이크</string>
     <string name="region_capture_mark">표시</string>
-    <string name="region_capture_box">상자</string>
+    <string name="region_capture_box">사각형</string>
+    <string name="region_capture_circle">원</string>
     <string name="region_capture_arrow">화살표</string>
     <string name="region_capture_text">텍스트</string>
     <string name="region_capture_text_hint">텍스트 입력</string>
