@@ -124,6 +124,8 @@ internal data class RegionDrag(
     val points: List<Pair<Float, Float>> = emptyList(),
     val markIndex: Int? = null,
     val baseMark: RegionMark? = null,
+    /** 点在已经选中的文字上，松手后才打开输入。 */
+    val retap: Boolean = false,
 )
 
 internal data class EditorModel(
@@ -132,7 +134,8 @@ internal data class EditorModel(
     val selection: PxRect? = null,
     val marks: List<RegionMark> = emptyList(),
     val drag: RegionDrag? = null,
-    val textAt: Pair<Float, Float>? = null,
+    /** 正在输入的文字下标。空字符串还没提交，离开时丢掉。 */
+    val editing: Int? = null,
     val selected: Int? = null,
 ) {
     val bounds: PxRect get() = PxRect(0, 0, bitmapW, bitmapH)
@@ -182,6 +185,8 @@ internal data class RegionFlow(
     val reshaping: Boolean = false,
     /** 马赛克笔刷粗细，0 最细，1 最粗。 */
     val brush: Float = 0.5f,
+    /** 新文字框的初始字号，单位是截图像素。拖锚点之后改由框高决定。 */
+    val labelPx: Int = 48,
 ) {
     val canUndo: Boolean get() = history.isNotEmpty()
     val chrome: RegionChrome
@@ -238,7 +243,7 @@ internal data class RegionFlow(
         hintConsumed = true,
         history = emptyList(),
         reshaping = false,
-        model = model.copy(selection = null, marks = emptyList(), drag = null, textAt = null, selected = null),
+        model = model.copy(selection = null, marks = emptyList(), drag = null, editing = null, selected = null),
     )
 
     /** 离开冻结全屏,只编辑这一块选区。这次编辑从空标注开始,默认马赛克。 */
@@ -250,7 +255,7 @@ internal data class RegionFlow(
             markMenu = false,
             history = if (stage == RegionStage.Editing) history else emptyList(),
             reshaping = if (stage == RegionStage.Editing) reshaping else false,
-            model = if (stage == RegionStage.Editing) model else model.copy(marks = emptyList(), drag = null, textAt = null, selected = null),
+            model = if (stage == RegionStage.Editing) model else model.copy(marks = emptyList(), drag = null, editing = null, selected = null),
         )
 
     /** 丢掉这次编辑的标注,回到框选结果。不退出区域截图,也不重播示例。 */
@@ -262,7 +267,7 @@ internal data class RegionFlow(
             markMenu = false,
             history = emptyList(),
             reshaping = false,
-            model = model.copy(marks = emptyList(), drag = null, textAt = null, selected = null),
+            model = model.copy(marks = emptyList(), drag = null, editing = null, selected = null),
         )
 
     /** 撤回一步：一次落笔，或同一次选中里的整段移动/改大小。 */
@@ -272,27 +277,56 @@ internal data class RegionFlow(
             history = history.dropLast(1),
             reshaping = false,
             markMenu = false,
-            model = model.copy(marks = history.last(), drag = null, textAt = null, selected = null),
+            model = model.copy(marks = history.last(), drag = null, editing = null, selected = null),
         )
     }
 
     fun setBrush(value: Float): RegionFlow =
         if (stage != RegionStage.Editing) this else copy(brush = value.coerceIn(0f, 1f))
 
-    fun toggleMarkMenu(): RegionFlow =
-        if (stage != RegionStage.Editing) this else copy(markMenu = !markMenu, reshaping = false, model = model.copy(selected = null, drag = null))
+    fun withLabelPx(px: Int): RegionFlow {
+        val next = px.coerceAtLeast(8)
+        return if (next == labelPx) this else copy(labelPx = next)
+    }
 
-    fun pick(next: RegionTool): RegionFlow =
-        if (stage != RegionStage.Editing) this
-        else copy(tool = next, markMenu = false, reshaping = false, model = model.copy(drag = null, textAt = null, selected = null))
+    fun toggleMarkMenu(): RegionFlow {
+        if (stage != RegionStage.Editing) return this
+        val settled = endTyping()
+        return settled.copy(
+            markMenu = !settled.markMenu,
+            reshaping = false,
+            model = settled.model.copy(selected = null, drag = null, editing = null),
+        )
+    }
 
-    fun dismissText(): RegionFlow = copy(model = model.copy(textAt = null))
+    fun pick(next: RegionTool): RegionFlow {
+        if (stage != RegionStage.Editing) return this
+        val settled = endTyping()
+        return settled.copy(
+            tool = next,
+            markMenu = false,
+            reshaping = false,
+            model = settled.model.copy(drag = null, editing = null, selected = null),
+        )
+    }
 
-    fun placeText(text: String, textPx: Int): RegionFlow {
-        val before = model.marks
-        val next = placeLabel(model, text, textPx)
-        if (next.marks == before) return copy(model = next)
-        return copy(history = history + listOf(before), reshaping = false, model = next.copy(selected = next.marks.lastIndex))
+    /** 输入法收起。一个字都没有的框不留下。 */
+    fun finishTyping(): RegionFlow = if (stage != RegionStage.Editing) this else endTyping()
+
+    fun typeText(value: String): RegionFlow {
+        if (stage != RegionStage.Editing) return this
+        val index = model.editing ?: return this
+        val label = model.marks.getOrNull(index) as? RegionMark.Label ?: return this
+        val selection = model.selection ?: return this
+        val marks = model.marks.toMutableList()
+        marks[index] = reflowLabel(label, value, selection)
+        return copy(model = model.copy(marks = marks))
+    }
+
+    /** 完成时用的标注。空文字框不进图。 */
+    fun exportMarks(): List<RegionMark> {
+        val settled = if (stage == RegionStage.Editing) endTyping() else this
+        return settled.model.marks.filter { it !is RegionMark.Label || it.text.isNotBlank() }
     }
 
     fun previewMosaic(): RegionMark.Mosaic? {
@@ -326,7 +360,7 @@ internal data class RegionFlow(
             stage = RegionStage.Dragging,
             tool = null,
             markMenu = false,
-            model = model.copy(drag = drag, selection = boxFromDrag(drag, model.bounds), textAt = null),
+            model = model.copy(drag = drag, selection = boxFromDrag(drag, model.bounds), editing = null),
         )
     }
 
@@ -338,35 +372,65 @@ internal data class RegionFlow(
         return copy(
             stage = RegionStage.Dragging,
             markMenu = false,
-            model = model.copy(drag = RegionDrag(null, handle, x, y, sel, x, y), textAt = null),
+            model = model.copy(drag = RegionDrag(null, handle, x, y, sel, x, y), editing = null),
         )
     }
 
     private fun beginMark(map: FrameMap, vx: Float, vy: Float, handlePx: Float): RegionFlow {
-        val selection = model.selection ?: return copy(markMenu = false)
-        val raw = map.viewToBitmap(vx, vy) ?: return closeSelection()
-        if (!selection.contains(raw.first.toInt(), raw.second.toInt())) return closeSelection()
+        val closingBlank = model.editing?.let { index ->
+            val label = model.marks.getOrNull(index) as? RegionMark.Label
+            label == null || label.text.isBlank()
+        } == true
+        val settled = endTyping()
+        val selection = settled.model.selection ?: return settled.copy(markMenu = false)
+        val raw = map.viewToBitmap(vx, vy) ?: return settled.closeSelection()
+        if (!selection.contains(raw.first.toInt(), raw.second.toInt())) return settled.closeSelection()
         val (x, y) = clampPoint(raw.first, raw.second, selection)
-        model.selected?.let { index ->
-            val mark = model.marks.getOrNull(index) ?: return@let
+        settled.model.selected?.let { index ->
+            val mark = settled.model.marks.getOrNull(index) ?: return@let
             val handle = hitMark(mark, map, vx, vy, handlePx)
-            if (handle != null) return startTransform(selection, index, mark, handle, x, y)
+            if (handle != null) return settled.startTransform(selection, index, mark, handle, x, y)
         }
-        val hit = hitTopShape(model.marks, map, vx, vy, handlePx)
+        val hit = hitTopShape(settled.model.marks, map, vx, vy, handlePx)
         if (hit != null) {
             val (index, handle) = hit
-            return startTransform(selection, index, model.marks[index], handle, x, y)
+            return settled.startTransform(selection, index, settled.model.marks[index], handle, x, y)
         }
-        val active = tool ?: return closeSelection()
+        val active = settled.tool ?: return settled.closeSelection()
+        if (active == RegionTool.Text && (settled.model.selected != null || closingBlank)) {
+            return settled.copy(reshaping = false, markMenu = false, model = settled.model.copy(selected = null, drag = null))
+        }
         val points = if (active == RegionTool.Mosaic || active == RegionTool.Smear) listOf(x to y) else emptyList()
-        return copy(
+        return settled.copy(
             markMenu = false,
             reshaping = false,
-            model = model.copy(
+            model = settled.model.copy(
                 selected = null,
                 drag = RegionDrag(active, BoxHandle.Create, x, y, selection, x, y, points),
-                textAt = null,
+                editing = null,
             ),
+        )
+    }
+
+    /** 正在输入的空框直接丢掉，并撤掉为它记的那一步。有字的只是关掉输入法。 */
+    private fun endTyping(): RegionFlow {
+        val index = model.editing ?: return this
+        val label = model.marks.getOrNull(index) as? RegionMark.Label
+        if (label == null) return copy(model = model.copy(editing = null))
+        if (label.text.isNotBlank()) return copy(model = model.copy(editing = null))
+        val marks = model.marks.filterIndexed { i, _ -> i != index }
+        val nextHistory = if (history.lastOrNull() == marks) history.dropLast(1) else history
+        val selected = model.selected?.let { sel ->
+            when {
+                sel == index -> null
+                sel > index -> sel - 1
+                else -> sel
+            }
+        }
+        return copy(
+            history = nextHistory,
+            reshaping = false,
+            model = model.copy(marks = marks, editing = null, selected = selected, drag = null),
         )
     }
 
@@ -379,8 +443,13 @@ internal data class RegionFlow(
             reshaping = reshaping && model.selected == index,
             model = model.copy(
                 selected = index,
-                textAt = null,
-                drag = RegionDrag(toolOf(mark), handle, x, y, selection, x, y, markIndex = index, baseMark = mark),
+                editing = null,
+                drag = RegionDrag(
+                    toolOf(mark), handle, x, y, selection, x, y,
+                    markIndex = index,
+                    baseMark = mark,
+                    retap = model.selected == index && mark is RegionMark.Label && handle == BoxHandle.Move,
+                ),
             ),
         )
 
@@ -408,19 +477,29 @@ internal data class RegionFlow(
                 stage = RegionStage.Idle,
                 tool = null,
                 markMenu = false,
-                model = model.copy(selection = null, marks = emptyList(), drag = null, textAt = null),
+                model = model.copy(selection = null, marks = emptyList(), drag = null, editing = null),
             )
         }
         return copy(
             stage = RegionStage.Selected,
             tool = null,
             markMenu = false,
-            model = model.copy(selection = rect, marks = if (fresh) emptyList() else model.marks, drag = null, textAt = null),
+            model = model.copy(selection = rect, marks = if (fresh) emptyList() else model.marks, drag = null, editing = null),
         )
     }
 
     private fun finishMark(drag: RegionDrag): RegionFlow {
-        if (drag.markIndex != null) return copy(model = model.copy(drag = null))
+        if (drag.markIndex != null) {
+            val moved = hypot(drag.x - drag.startX, drag.y - drag.startY) > TEXT_TAP_PX
+            val editing = if (!moved && drag.retap) drag.markIndex else null
+            return copy(model = model.copy(drag = null, editing = editing))
+        }
+        if (drag.tool == RegionTool.Text) {
+            val selection = drag.origin
+            val tap = hypot(drag.x - drag.startX, drag.y - drag.startY) <= TEXT_TAP_PX
+            if (!tap || selection == null) return copy(model = model.copy(drag = null))
+            return openText(drag.startX, drag.startY, selection)
+        }
         val selection = drag.origin
         val before = model.marks
         val added: RegionMark? = when (drag.tool) {
@@ -442,17 +521,30 @@ internal data class RegionFlow(
             }
             RegionTool.Text, null -> null
         }
-        val textAt = if (drag.tool == RegionTool.Text &&
-            hypot(drag.x - drag.startX, drag.y - drag.startY) <= TEXT_TAP_PX &&
-            selection?.contains(drag.startX.toInt(), drag.startY.toInt()) == true
-        ) drag.startX to drag.startY else null
-        if (added == null) return copy(model = model.copy(drag = null, textAt = textAt))
+        if (added == null) return copy(model = model.copy(drag = null))
         val marks = before + added
         val keepSelected = added is RegionMark.Box || added is RegionMark.Oval || added is RegionMark.Arrow
         return copy(
             history = history + listOf(before),
             reshaping = false,
-            model = model.copy(marks = marks, drag = null, textAt = textAt, selected = if (keepSelected) marks.lastIndex else null),
+            model = model.copy(marks = marks, drag = null, editing = null, selected = if (keepSelected) marks.lastIndex else null),
+        )
+    }
+
+    private fun openText(x: Float, y: Float, selection: PxRect): RegionFlow {
+        val bounds = newLabelBounds(x, y, labelPx, selection) ?: return copy(model = model.copy(drag = null))
+        val before = model.marks
+        val marks = before + RegionMark.Label("", bounds)
+        return copy(
+            history = history + listOf(before),
+            reshaping = false,
+            markMenu = false,
+            model = model.copy(
+                marks = marks,
+                drag = null,
+                selected = marks.lastIndex,
+                editing = marks.lastIndex,
+            ),
         )
     }
 
@@ -519,6 +611,7 @@ private fun transformMark(base: RegionMark, drag: RegionDrag, x: Float, y: Float
             BoxHandle.End -> RegionMark.Arrow(base.x1, base.y1, x, y)
             else -> RegionMark.Arrow(base.x1 + dx, base.y1 + dy, base.x2 + dx, base.y2 + dy)
         }
+        is RegionMark.Label -> RegionMark.Label(base.text, transformRect(base.bounds, drag, x, y, bounds))
         else -> null
     }
 }
@@ -536,6 +629,7 @@ internal fun hitMark(mark: RegionMark, map: FrameMap, vx: Float, vy: Float, hand
     is RegionMark.Box -> hitBox(mark.rect, map, vx, vy, handlePx).takeUnless { it == BoxHandle.Create }
     is RegionMark.Oval -> hitBox(mark.rect, map, vx, vy, handlePx).takeUnless { it == BoxHandle.Create }
     is RegionMark.Arrow -> hitArrow(mark, map, vx, vy, handlePx)
+    is RegionMark.Label -> hitBox(mark.bounds, map, vx, vy, handlePx).takeUnless { it == BoxHandle.Create }
     else -> null
 }
 
@@ -592,15 +686,32 @@ internal fun hitBox(sel: PxRect, map: FrameMap, vx: Float, vy: Float, handlePx: 
     return BoxHandle.Create
 }
 
-internal fun labelBounds(text: String, x: Float, y: Float, textPx: Int): PxRect {
-    val size = textPx.coerceAtLeast(1)
-    val width = text.fold(0) { acc, ch ->
+/** 字号跟着框高走，预览和导出用同一个数。 */
+internal fun labelFontPx(bounds: PxRect): Float = bounds.height.coerceAtLeast(1) * 0.85f
+
+internal fun measuredLabelWidth(text: String, fontPx: Int): Int {
+    val size = fontPx.coerceAtLeast(1)
+    if (text.isEmpty()) return size * 3
+    return text.fold(0) { acc, ch ->
         acc + if (ch.code >= CJK_START) size else (size * 0.55f).roundToInt().coerceAtLeast(1)
     }.coerceAtLeast(size)
-    val left = x.roundToInt()
-    val bottom = y.roundToInt()
-    val top = bottom - size
-    return PxRect(left, top, left + width, bottom.coerceAtLeast(top + 1))
+}
+
+internal fun newLabelBounds(x: Float, y: Float, fontPx: Int, limit: PxRect): PxRect? {
+    val font = fontPx.coerceAtLeast(8)
+    val height = (font / 0.85f).roundToInt().coerceAtLeast(font)
+    val width = measuredLabelWidth("", font)
+    val left = x.roundToInt() - width / 2
+    val top = y.roundToInt() - height / 2
+    return shiftInside(PxRect(left, top, left + width, top + height), limit)
+}
+
+internal fun reflowLabel(label: RegionMark.Label, text: String, limit: PxRect): RegionMark.Label {
+    val font = labelFontPx(label.bounds).roundToInt().coerceAtLeast(1)
+    val width = measuredLabelWidth(text, font)
+    val raw = PxRect(label.bounds.l, label.bounds.t, label.bounds.l + width, label.bounds.b)
+    val bounds = shiftInside(raw, limit) ?: label.bounds
+    return label.copy(text = text, bounds = bounds)
 }
 
 internal fun shiftInside(rect: PxRect, box: PxRect): PxRect? {
@@ -615,16 +726,6 @@ internal fun shiftInside(rect: PxRect, box: PxRect): PxRect? {
     if (l + w > box.r) l = box.r - w
     if (t + h > box.b) t = box.b - h
     return PxRect(l, t, l + w, t + h)
-}
-
-private fun placeLabel(model: EditorModel, text: String, textPx: Int): EditorModel {
-    val at = model.textAt ?: return model
-    val selection = model.selection ?: return model.copy(textAt = null)
-    val trimmed = text.trim()
-    if (trimmed.isEmpty()) return model.copy(textAt = null)
-    val raw = labelBounds(trimmed, at.first, at.second, textPx)
-    val bounds = shiftInside(raw, selection) ?: return model.copy(textAt = null)
-    return model.copy(marks = model.marks + RegionMark.Label(trimmed, bounds), textAt = null)
 }
 
 private fun boxFromDrag(drag: RegionDrag, bounds: PxRect): PxRect = when (drag.handle) {

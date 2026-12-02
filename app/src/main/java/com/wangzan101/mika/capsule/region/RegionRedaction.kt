@@ -195,19 +195,14 @@ internal fun strokeHits(rect: PxRect, points: List<Pair<Float, Float>>, radius: 
     return false
 }
 
-/**
- * 沿笔画把经过的块换成块平均色。块外像素不动，盖住的原色不会原样留下。
- */
-internal fun mosaicStrokePixels(
-    pixels: IntArray,
+/** 这一笔会碰到的像素范围。和 [mosaicStrokePixels] 用同一套边界，预览才能和导出对齐。 */
+internal fun mosaicStrokeBounds(
     width: Int,
     height: Int,
     points: List<Pair<Float, Float>>,
     radius: Float,
-): IntArray {
-    val out = pixels.copyOf()
-    if (points.isEmpty() || radius <= 0f || width <= 0 || height <= 0) return out
-    val block = radius.toInt().coerceIn(2, 48)
+): PxRect? {
+    if (points.isEmpty() || radius <= 0f || width <= 0 || height <= 0) return null
     var minX = width
     var minY = height
     var maxX = 0
@@ -222,7 +217,23 @@ internal fun mosaicStrokePixels(
     val top = minY.coerceIn(0, height - 1)
     val right = (maxX + 1).coerceIn(left + 1, width)
     val bottom = (maxY + 1).coerceIn(top + 1, height)
-    var y = top
+    return PxRect(left, top, right, bottom)
+}
+
+internal fun mosaicStrokePixels(
+    pixels: IntArray,
+    width: Int,
+    height: Int,
+    points: List<Pair<Float, Float>>,
+    radius: Float,
+): IntArray {
+    val area = mosaicStrokeBounds(width, height, points, radius) ?: return pixels.copyOf()
+    val out = pixels.copyOf()
+    val block = radius.toInt().coerceIn(2, 48)
+    var y = area.t
+    val bottom = area.b
+    val left = area.l
+    val right = area.r
     while (y < bottom) {
         val bh = min(block, bottom - y)
         var x = left
@@ -257,6 +268,29 @@ internal fun mosaicStrokePixels(
         y += block
     }
     return out
+}
+
+/**
+ * 只算出这一笔改到的那一块，和在整张图上跑 [mosaicStrokePixels] 的结果一样。
+ * 拖动时用它，避免每一帧都复制整张图。
+ */
+internal fun mosaicPatch(
+    source: IntArray,
+    width: Int,
+    height: Int,
+    points: List<Pair<Float, Float>>,
+    radius: Float,
+): Pair<PxRect, IntArray>? {
+    val area = mosaicStrokeBounds(width, height, points, radius) ?: return null
+    val pw = area.width
+    val ph = area.height
+    if (pw <= 0 || ph <= 0) return null
+    val patch = IntArray(pw * ph)
+    for (row in 0 until ph) {
+        System.arraycopy(source, (area.t + row) * width + area.l, patch, row * pw, pw)
+    }
+    val shifted = points.map { (it.first - area.l) to (it.second - area.t) }
+    return area to mosaicStrokePixels(patch, pw, ph, shifted, radius)
 }
 
 /** 沿笔画把像素涂成 [color]。笔迹外的像素原样留下。 */

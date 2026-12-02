@@ -97,7 +97,7 @@ internal object RegionBitmap {
     private fun drawLabel(canvas: Canvas, mark: RegionMark.Label) {
         if (mark.text.isEmpty()) return
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = mark.bounds.height.coerceAtLeast(1) * 0.85f
+            textSize = labelFontPx(mark.bounds)
             typeface = Typeface.DEFAULT_BOLD
         }
         val y = mark.bounds.b - paint.textSize * 0.12f

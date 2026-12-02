@@ -401,17 +401,117 @@ class RegionCaptureTest {
     }
 
     @Test fun chineseLabelIsShiftedInsideTheSelection() {
+        val map = FrameMap.of(200, 400, 200, 400)
         var flow = RegionFlow(
             stage = RegionStage.Editing,
-            model = EditorModel(200, 400, selection = PxRect(0, 0, 100, 50), textAt = 90f to 40f),
+            model = EditorModel(200, 400, selection = PxRect(0, 0, 100, 50)),
             tool = RegionTool.Text,
+            labelPx = 20,
             hintConsumed = true,
         )
-        flow = flow.placeText("汉字", textPx = 20)
+        flow = flow.pointerDown(map, 90f, 40f, 12f)
+        flow = flow.pointerUp(map)
+        assertEquals(0, flow.model.editing)
+        assertEquals("", (flow.model.marks.single() as RegionMark.Label).text)
+        flow = flow.typeText("汉字")
         val label = flow.model.marks.single() as RegionMark.Label
         assertEquals("汉字", label.text)
         assertTrue(PxRect(0, 0, 100, 50).contains(label.bounds))
         assertTrue(label.bounds.r <= 100 && label.bounds.b <= 50)
+        assertEquals(1, flow.history.size)
+        flow = flow.finishTyping()
+        assertNull(flow.model.editing)
+        assertEquals("汉字", (flow.model.marks.single() as RegionMark.Label).text)
+        var blank = flow.undo().pointerDown(map, 40f, 20f, 12f).pointerUp(map)
+        assertEquals("", (blank.model.marks.single() as RegionMark.Label).text)
+        blank = blank.pointerDown(map, 90f, 45f, 12f).pointerUp(map)
+        assertTrue(blank.model.marks.isEmpty())
+        assertTrue(blank.history.isEmpty())
+    }
+
+    @Test fun mosaicPreviewMatchesTheBlockAverageWhileDragging() {
+        val map = FrameMap.of(48, 48, 48, 48)
+        var flow = RegionFlow(
+            stage = RegionStage.Editing,
+            tool = RegionTool.Mosaic,
+            model = EditorModel(48, 48, selection = PxRect(0, 0, 48, 48)),
+            hintConsumed = true,
+        )
+        flow = flow.pointerDown(map, 8f, 10f, 8f)
+        flow = flow.pointerMove(map, 28f, 16f)
+        val preview = flow.previewMosaic()
+        assertNotNull(preview)
+        assertTrue(flow.model.marks.isEmpty())
+        val width = 48
+        val height = 48
+        val pixels = IntArray(width * height) { index -> if (index % 2 == 0) 0xFFFF0000.toInt() else 0xFF0000FF.toInt() }
+        val direct = mosaicStrokePixels(pixels, width, height, preview!!.points, preview.radius)
+        val patch = mosaicPatch(pixels, width, height, preview.points, preview.radius)
+        assertNotNull(patch)
+        val via = pixels.copyOf()
+        val area = patch!!.first
+        for (row in 0 until area.height) {
+            System.arraycopy(patch.second, row * area.width, via, (area.t + row) * width + area.l, area.width)
+        }
+        assertTrue(direct.contentEquals(via))
+        assertFalse(direct.contentEquals(pixels))
+        assertEquals(pixels[0], direct[0])
+        flow = flow.pointerUp(map)
+        assertNull(flow.previewMosaic())
+        val stroke = flow.model.marks.single() as RegionMark.Mosaic
+        val baked = mosaicStrokePixels(pixels, width, height, stroke.points, stroke.radius)
+        assertTrue(baked.contentEquals(direct))
+    }
+
+    @Test fun textScalesWithTheBoxAndUndoKeepsOneStepPerEdit() {
+        val map = FrameMap.of(200, 400, 200, 400)
+        var flow = RegionFlow(
+            stage = RegionStage.Editing,
+            tool = RegionTool.Text,
+            labelPx = 24,
+            model = EditorModel(200, 400, selection = PxRect(0, 0, 180, 180)),
+            hintConsumed = true,
+        )
+        flow = flow.pointerDown(map, 60f, 70f, 12f)
+        flow = flow.pointerUp(map)
+        flow = flow.typeText("会议")
+        val placed = flow.model.marks.single() as RegionMark.Label
+        assertEquals(labelFontPx(placed.bounds), placed.bounds.height * 0.85f, 0.01f)
+        val bodyX = (placed.bounds.l + placed.bounds.r) / 2f
+        val bodyY = (placed.bounds.t + placed.bounds.b) / 2f
+        flow = flow.pick(RegionTool.Mosaic).pick(RegionTool.Text)
+        assertNull(flow.model.selected)
+        assertNull(flow.model.editing)
+        flow = flow.pointerDown(map, bodyX, bodyY, 10f)
+        flow = flow.pointerUp(map)
+        assertEquals(0, flow.model.selected)
+        assertNull(flow.model.editing)
+        flow = flow.pointerDown(map, bodyX, bodyY, 10f)
+        flow = flow.pointerUp(map)
+        assertEquals(0, flow.model.editing)
+        flow = flow.finishTyping()
+        val beforeMove = flow.model.marks.single() as RegionMark.Label
+        flow = flow.pointerDown(map, bodyX, bodyY, 10f)
+        assertEquals(BoxHandle.Move, flow.model.drag?.handle)
+        flow = flow.pointerMove(map, bodyX + 24f, bodyY + 16f)
+        flow = flow.pointerUp(map)
+        val moved = flow.model.marks.single() as RegionMark.Label
+        assertTrue(moved.bounds.l > beforeMove.bounds.l)
+        assertEquals("会议", moved.text)
+        flow = flow.pointerDown(map, moved.bounds.r.toFloat(), moved.bounds.b.toFloat(), 12f)
+        assertEquals(BoxHandle.SE, flow.model.drag?.handle)
+        flow = flow.pointerMove(map, moved.bounds.r + 30f, moved.bounds.b + 24f)
+        flow = flow.pointerUp(map)
+        val scaled = flow.model.marks.single() as RegionMark.Label
+        assertTrue(scaled.bounds.height > moved.bounds.height)
+        assertTrue(labelFontPx(scaled.bounds) > labelFontPx(beforeMove.bounds))
+        assertEquals(2, flow.history.size)
+        assertEquals(listOf(scaled), flow.exportMarks())
+        flow = flow.undo()
+        assertEquals(beforeMove, flow.model.marks.single())
+        flow = flow.undo()
+        assertTrue(flow.model.marks.isEmpty())
+        assertEquals(flow, flow.undo())
     }
 
     @Test fun textOutsideTheCropOrUnderMosaicIsDroppedAndCoordinatesAreCropLocal() {

@@ -26,10 +26,14 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -52,6 +56,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -59,6 +64,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -72,14 +78,16 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.wangzan101.mika.R
 import com.wangzan101.mika.i18n.tr
 import com.wangzan101.mika.ui.theme.MikaIcons
-import com.wangzan101.mika.ui.theme.MikaShapes
 import com.wangzan101.mika.ui.theme.MikaSize
 import com.wangzan101.mika.ui.theme.MikaTheme
 import com.wangzan101.mika.ui.theme.MikaType
@@ -129,15 +137,16 @@ internal fun RegionCaptureOverlay(
     val textPx = with(density) { 18.sp.toPx() }.toInt().coerceAtLeast(1)
     val reduceMotion = MikaTheme.reduceMotion
     fun publish(next: RegionFlow) {
-        holder.flow = next
-        flow = next
+        val sized = next.withLabelPx(textPx)
+        holder.flow = sized
+        flow = sized
     }
     fun finish(block: () -> Unit) {
         if (closed) return
         closed = true
         block()
     }
-    LaunchedEffect(flow.model.textAt != null) { onIme(flow.model.textAt != null) }
+    LaunchedEffect(flow.model.editing != null) { onIme(flow.model.editing != null) }
     LaunchedEffect(bitmap.width, bitmap.height, reduceMotion) {
         if (reduceMotion) {
             publish(holder.flow.skipHint())
@@ -195,10 +204,11 @@ internal fun RegionCaptureOverlay(
                 insetBottom = bottom,
                 onFlow = { if (!closed) publish(it) },
                 onDone = {
-                    val current = holder.flow
+                    val current = holder.flow.finishTyping()
+                    val marks = current.exportMarks()
                     val crop = confirmedCrop(current.model) ?: return@CropEditor
-                    if (regionDelivery(RegionEdit(crop, current.model.marks)) != RegionDelivery.Pending) return@CropEditor
-                    finish { onConfirm(RegionEdit(crop, current.model.marks)) }
+                    if (regionDelivery(RegionEdit(crop, marks)) != RegionDelivery.Pending) return@CropEditor
+                    finish { onConfirm(RegionEdit(crop, marks)) }
                 },
             )
         } else {
@@ -212,13 +222,6 @@ internal fun RegionCaptureOverlay(
             CancelKey(
                 Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = top + 8.dp),
                 onClick = { finish(onCancel) },
-            )
-        }
-        if (flow.model.textAt != null) {
-            TextEntry(
-                Modifier.align(Alignment.TopCenter).padding(top = top + 52.dp, start = 16.dp, end = 16.dp),
-                onPlace = { publish(holder.flow.placeText(it, textPx)) },
-                onDismiss = { publish(holder.flow.dismissText()) },
             )
         }
         val showBar = flow.chrome == RegionChrome.Actions
@@ -239,10 +242,11 @@ internal fun RegionCaptureOverlay(
                 onRedraw = { publish(holder.flow.redraw()) },
                 onEdit = { publish(holder.flow.edit()) },
                 onDone = {
-                    val current = holder.flow
+                    val current = holder.flow.finishTyping()
+                    val marks = current.exportMarks()
                     val crop = confirmedCrop(current.model) ?: return@RegionBar
-                    if (regionDelivery(RegionEdit(crop, current.model.marks)) != RegionDelivery.Pending) return@RegionBar
-                    finish { onConfirm(RegionEdit(crop, current.model.marks)) }
+                    if (regionDelivery(RegionEdit(crop, marks)) != RegionDelivery.Pending) return@RegionBar
+                    finish { onConfirm(RegionEdit(crop, marks)) }
                 },
             )
         }
@@ -364,7 +368,7 @@ private fun DrawScope.drawMark(map: FrameMap, mark: RegionMark) {
         is RegionMark.Oval -> drawOvalMark(map, mark.rect)
         is RegionMark.Smear -> drawSmear(map, mark)
         is RegionMark.Arrow -> drawArrow(map, mark)
-        is RegionMark.Label -> drawLabel(map, mark)
+        is RegionMark.Label -> drawLabel(map, mark, selected = false, editing = false)
     }
 }
 
@@ -379,6 +383,7 @@ private fun DrawScope.drawShapeHandles(map: FrameMap, flow: RegionFlow) {
             val end = map.bitmapToView(mark.x2, mark.y2)
             listOf(start, end)
         }
+        is RegionMark.Label -> handlePoints(map.viewRectOf(mark.bounds))
         else -> return
     }
     points.forEach { (x, y) ->
@@ -478,23 +483,64 @@ private fun DrawScope.drawSmear(map: FrameMap, smear: RegionMark.Smear) {
     drawPath(path, Color(SMEAR_INK), style = style)
 }
 
-private fun DrawScope.drawLabel(map: FrameMap, label: RegionMark.Label) {
+private fun DrawScope.drawEditorMark(map: FrameMap, mark: RegionMark, index: Int, flow: RegionFlow) {
+    when (mark) {
+        is RegionMark.Mosaic -> Unit
+        is RegionMark.Box -> drawBoxMark(map, mark.rect)
+        is RegionMark.Oval -> drawOvalMark(map, mark.rect)
+        is RegionMark.Smear -> drawSmear(map, mark)
+        is RegionMark.Arrow -> drawArrow(map, mark)
+        is RegionMark.Label -> drawLabel(
+            map, mark,
+            selected = flow.model.selected == index,
+            editing = flow.model.editing == index,
+        )
+    }
+}
+
+private fun DrawScope.drawLabel(map: FrameMap, label: RegionMark.Label, selected: Boolean, editing: Boolean) {
     val view = map.viewRectOf(label.bounds)
+    if (selected) {
+        drawRect(
+            Color.Black.copy(alpha = 0.45f),
+            topLeft = Offset(view.l, view.t),
+            size = Size(view.width, view.height),
+        )
+    }
+    val font = (labelFontPx(label.bounds) * map.scale).coerceAtLeast(1f)
+    val placeholder = label.text.isEmpty()
+    val shown = if (placeholder) {
+        if (editing || selected) RegionCopy.textHint else ""
+    } else label.text
+    if (shown.isEmpty()) return
     val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = (view.b - view.t).coerceAtLeast(1f) * 0.85f
+        textSize = font
         typeface = android.graphics.Typeface.DEFAULT_BOLD
         textAlign = android.graphics.Paint.Align.LEFT
     }
-    val x = view.l
-    val y = view.b - paint.textSize * 0.12f
     val canvas = drawContext.canvas.nativeCanvas
+    val x = view.l + font * 0.25f
+    val baseline = (view.t + view.b) / 2f + font * 0.32f
+    if (placeholder) {
+        paint.style = android.graphics.Paint.Style.FILL
+        paint.color = android.graphics.Color.argb(150, 255, 255, 255)
+        canvas.drawText(shown, x, baseline, paint)
+        return
+    }
     paint.style = android.graphics.Paint.Style.STROKE
-    paint.strokeWidth = (paint.textSize / 6f).coerceAtLeast(2f)
+    paint.strokeWidth = (font / 8f).coerceAtLeast(2f)
     paint.color = android.graphics.Color.BLACK
-    canvas.drawText(label.text, x, y, paint)
+    canvas.drawText(shown, x, baseline, paint)
     paint.style = android.graphics.Paint.Style.FILL
     paint.color = android.graphics.Color.WHITE
-    canvas.drawText(label.text, x, y, paint)
+    canvas.drawText(shown, x, baseline, paint)
+    if (!editing) return
+    val caretX = x + paint.measureText(label.text) + font * 0.12f
+    drawRect(
+        Color(0xFF8CB4FF),
+        topLeft = Offset(caretX, baseline - font * 0.75f),
+        size = Size((font * 0.08f).coerceAtLeast(2f), font * 0.9f),
+    )
 }
 
 private fun DrawScope.drawArrow(map: FrameMap, arrow: RegionMark.Arrow) {
@@ -554,6 +600,8 @@ private fun CropEditor(
     val crop = flow.model.selection
     val drawn = remember(bitmap.width, bitmap.height) { DrawnFlow(flow) }
     drawn.flow = flow
+    val plate = remember(bitmap) { MosaicPlate() }
+    DisposableEffect(plate) { onDispose { plate.dispose() } }
     val report = rememberUpdatedState(onFlow)
     Box(Modifier.fillMaxSize().background(Color(0xFF161616)).testTag("region-editor")) {
         if (crop != null) {
@@ -605,12 +653,29 @@ private fun CropEditor(
                     dstSize = IntSize(dst.width.toInt().coerceAtLeast(1), dst.height.toInt().coerceAtLeast(1)),
                 )
                 val shown = drawn.flow
-                shown.model.marks.forEach { drawMark(map, it) }
-                shown.previewMosaic()?.let { drawMosaicStroke(map, it) }
+                plate.draw(this, bitmap, dst, map, shown.model.marks, shown.previewMosaic())
+                shown.model.marks.forEachIndexed { index, mark ->
+                    if (mark !is RegionMark.Mosaic) drawEditorMark(map, mark, index, shown)
+                }
                 shown.previewBox()?.let { drawBoxMark(map, it) }
                 shown.previewOval()?.let { drawOvalMark(map, it) }
                 shown.previewArrow()?.let { drawArrow(map, it) }
                 drawShapeHandles(map, shown)
+            }
+            val editing = flow.model.editing
+            val label = editing?.let { flow.model.marks.getOrNull(it) as? RegionMark.Label }
+            if (label != null) {
+                InPlaceLabel(
+                    bitmap = bitmap,
+                    crop = crop,
+                    label = label,
+                    onText = { value ->
+                        val next = drawn.flow.typeText(value)
+                        drawn.flow = next
+                        onFlow(next)
+                    },
+                    onDone = { onFlow(drawn.flow.finishTyping()) },
+                )
             }
         }
         Text(
@@ -675,9 +740,12 @@ private fun EditorBar(
 @Composable
 private fun MarkTool(flow: RegionFlow, onToggle: () -> Unit, onTool: (RegionTool) -> Unit) {
     val active = flow.markMenu || flow.tool in editorMarkTools
-    Box(Modifier.width(64.dp), contentAlignment = Alignment.BottomCenter) {
+    Box(Modifier.width(64.dp).zIndex(if (flow.markMenu) 2f else 0f), contentAlignment = Alignment.BottomCenter) {
         if (flow.markMenu) {
-            Column(Modifier.align(Alignment.BottomCenter).offset(y = (-78).dp).width(210.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(
+                Modifier.align(Alignment.BottomCenter).offset(y = (-78).dp).requiredWidth(210.dp).zIndex(2f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 Row(
                     Modifier.clip(RoundedCornerShape(18.dp)).background(Color(0xF01C1C1C))
                         .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
@@ -748,37 +816,136 @@ private fun RoundTool(
 }
 
 @Composable
-private fun TextEntry(modifier: Modifier, onPlace: (String) -> Unit, onDismiss: () -> Unit) {
-    val c = MikaTheme.colors
+private fun InPlaceLabel(
+    bitmap: Bitmap,
+    crop: PxRect,
+    label: RegionMark.Label,
+    onText: (String) -> Unit,
+    onDone: () -> Unit,
+) {
     val focus = remember { FocusRequester() }
-    var draft by remember { mutableStateOf("") }
+    val density = LocalDensity.current
     LaunchedEffect(Unit) { focus.requestFocus() }
-    Row(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.surface).padding(8.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val padX = with(density) { 24.dp.toPx() }
+        val padTop = with(density) { 72.dp.toPx() }
+        val padBottom = with(density) { 108.dp.toPx() }
+        val viewW = with(density) { maxWidth.toPx() }
+        val viewH = with(density) { maxHeight.toPx() }
+        val dst = fitCrop(viewW, viewH, crop.width, crop.height, padX, padTop, padX, padBottom)
+            ?: return@BoxWithConstraints
+        val map = cropFrame(viewW.toInt(), viewH.toInt(), bitmap.width, bitmap.height, crop, dst)
+        val view = map.viewRectOf(label.bounds)
+        val inset = with(density) { 16.dp.toPx() }
+        val minSide = with(density) { 24.dp.toPx() }
+        val left = (view.l + inset).coerceAtLeast(0f)
+        val top = (view.t + inset).coerceAtLeast(0f)
+        val fieldW = (view.width - inset * 2f).coerceAtLeast(minSide)
+        val fieldH = (view.height - inset * 2f).coerceAtLeast(minSide)
         BasicTextField(
-            draft, { draft = it },
-            Modifier.testTag("region-text-field").weight(1f).focusRequester(focus).semantics { contentDescription = RegionCopy.textHint },
-            textStyle = MikaType.Body.copy(color = c.ink), cursorBrush = SolidColor(c.accent),
-            decorationBox = { inner ->
-                Box {
-                    if (draft.isEmpty()) Text(RegionCopy.textHint, style = MikaType.Body, color = c.ink3)
-                    inner()
-                }
-            },
+            value = label.text,
+            onValueChange = onText,
+            modifier = Modifier
+                .offset(x = with(density) { left.toDp() }, y = with(density) { top.toDp() })
+                .size(width = with(density) { fieldW.toDp() }, height = with(density) { fieldH.toDp() })
+                .testTag("region-text-field")
+                .focusRequester(focus)
+                .semantics { contentDescription = RegionCopy.textHint },
+            textStyle = TextStyle(color = Color.Transparent, fontSize = 16.sp),
+            cursorBrush = SolidColor(Color.Transparent),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { onDone() }),
         )
-        Text(
-            RegionCopy.cancel,
-            Modifier.clickable(role = Role.Button, onClick = onDismiss).padding(4.dp),
-            style = MikaType.Caption, color = c.ink2,
-        )
-        Text(
-            RegionCopy.textPlace,
-            Modifier.testTag("region-text-place").clip(MikaShapes.Pill).background(c.accent)
-                .clickable(enabled = draft.isNotBlank(), role = Role.Button) { onPlace(draft) }
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            style = MikaType.Caption, color = c.onAccent,
+    }
+}
+
+/** 马赛克按块平均画在原图上。已完成的笔只在落笔时重算，拖动中只更新新的一块。 */
+private class MosaicPlate {
+    private var base: IntArray? = null
+    private var baked: IntArray? = null
+    private var width = 0
+    private var height = 0
+    private var stamp: List<RegionMark.Mosaic> = emptyList()
+    private var uploaded: List<RegionMark.Mosaic> = emptyList()
+    private val patches = ArrayList<Bitmap>()
+
+    fun dispose() {
+        patches.forEach { if (!it.isRecycled) it.recycle() }
+        patches.clear()
+    }
+
+    fun draw(
+        scope: DrawScope,
+        src: Bitmap,
+        dst: ViewRect,
+        map: FrameMap,
+        marks: List<RegionMark>,
+        preview: RegionMark.Mosaic?,
+    ) {
+        if (src.isRecycled) return
+        val mosaics = marks.filterIsInstance<RegionMark.Mosaic>()
+        if (mosaics.isEmpty() && preview == null) return
+        sync(src, mosaics)
+        val pixels = baked ?: return
+        val dirty = uploaded != mosaics
+        if (dirty) uploaded = mosaics
+        scope.clipRect(dst.l, dst.t, dst.r, dst.b) {
+            mosaics.forEachIndexed { index, mark ->
+                val area = mosaicStrokeBounds(width, height, mark.points, mark.radius) ?: return@forEachIndexed
+                val bmp = bitmapAt(index, area.width, area.height)
+                if (dirty) bmp.setPixels(slice(pixels, area), 0, area.width, 0, 0, area.width, area.height)
+                blit(map, area, bmp)
+            }
+            if (preview != null && preview.points.isNotEmpty()) {
+                val patch = mosaicPatch(pixels, width, height, preview.points, preview.radius) ?: return@clipRect
+                val bmp = bitmapAt(mosaics.size, patch.first.width, patch.first.height)
+                bmp.setPixels(patch.second, 0, patch.first.width, 0, 0, patch.first.width, patch.first.height)
+                blit(map, patch.first, bmp)
+            }
+        }
+    }
+
+    private fun sync(src: Bitmap, mosaics: List<RegionMark.Mosaic>) {
+        if (base == null || width != src.width || height != src.height) {
+            width = src.width
+            height = src.height
+            base = IntArray(width * height).also { src.getPixels(it, 0, width, 0, 0, width, height) }
+            baked = null
+            stamp = emptyList()
+        }
+        if (baked != null && stamp == mosaics) return
+        var px = base ?: return
+        for (mark in mosaics) px = mosaicStrokePixels(px, width, height, mark.points, mark.radius)
+        baked = if (mosaics.isEmpty()) base else px
+        stamp = mosaics
+    }
+
+    private fun slice(pixels: IntArray, area: PxRect): IntArray {
+        val out = IntArray(area.width * area.height)
+        for (row in 0 until area.height) {
+            System.arraycopy(pixels, (area.t + row) * width + area.l, out, row * area.width, area.width)
+        }
+        return out
+    }
+
+    private fun bitmapAt(index: Int, w: Int, h: Int): Bitmap {
+        val widthPx = w.coerceAtLeast(1)
+        val heightPx = h.coerceAtLeast(1)
+        while (patches.size <= index) patches.add(Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888))
+        val current = patches[index]
+        if (!current.isRecycled && current.width == widthPx && current.height == heightPx) return current
+        if (!current.isRecycled) current.recycle()
+        return Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888).also { patches[index] = it }
+    }
+
+    private fun DrawScope.blit(map: FrameMap, area: PxRect, bmp: Bitmap) {
+        val (x1, y1) = map.bitmapToView(area.l.toFloat(), area.t.toFloat())
+        val (x2, y2) = map.bitmapToView(area.r.toFloat(), area.b.toFloat())
+        drawImage(
+            bmp.asImageBitmap(),
+            dstOffset = IntOffset(x1.toInt(), y1.toInt()),
+            dstSize = IntSize((x2 - x1).toInt().coerceAtLeast(1), (y2 - y1).toInt().coerceAtLeast(1)),
+            filterQuality = FilterQuality.None,
         )
     }
 }
