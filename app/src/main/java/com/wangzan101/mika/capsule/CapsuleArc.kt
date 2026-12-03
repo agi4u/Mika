@@ -197,7 +197,7 @@ internal fun ArcContent(
 }
 
 /** 一个入口:按钮和它的标签一起是一个按钮(点哪儿都算),读屏读标签全文。
- * 「问这一屏」另有长按:整行都能长按,到点算长按之后松手不再算短按,也不把这一下交给外面收起扇形。 */
+ * 「问这一屏」另有长按:整行都能长按,到点立刻开框选(和相机按钮一样),之后松手不再算短按,也不把这一下交给外面收起扇形。 */
 @Composable
 private fun ArcEntry(
     item: ArcItem, labelFirst: Boolean, order: Int, close: CustomAccessibilityAction,
@@ -228,12 +228,11 @@ private fun ArcEntry(
                             val down = awaitFirstDown()
                             val press = CameraPress(slop)
                             press.down()
-                            var armed = false
                             val job = scope.launch {
                                 delay(timeout)
                                 if (press.longPress()) {
                                     view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                                    armed = true
+                                    longClick.value?.invoke()
                                 }
                             }
                             down.consume()
@@ -250,11 +249,8 @@ private fun ArcEntry(
                                     if (!change.pressed) {
                                         val release = press.up()
                                         job.cancel()
-                                        // 长按在松手时才收扇形、开框选,这一串触摸都由这一行吃掉,不会点穿到下面的 App
-                                        when {
-                                            armed -> longClick.value?.invoke()
-                                            release == CameraPress.Release.Click -> click.value()
-                                        }
+                                        // 长按已在到点时开始;松手只在仍是短按时才算点击。这一串触摸都由这一行吃掉,不会点穿到下面的 App
+                                        if (release == CameraPress.Release.Click) click.value()
                                         break
                                     }
                                 }
