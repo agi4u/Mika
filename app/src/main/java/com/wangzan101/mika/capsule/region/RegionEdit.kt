@@ -101,7 +101,7 @@ internal enum class RegionStage { Hint, Idle, Dragging, Selected, Editing }
  */
 internal enum class RegionChrome { None, Actions, Tools }
 
-internal enum class BoxHandle { Create, Move, N, S, E, W, NE, NW, SE, SW, Start, End }
+internal enum class BoxHandle { Create, Move, N, S, E, W, NE, NW, SE, SW, Start, End, Body }
 
 internal sealed class RegionMark {
     data class Mosaic(val points: List<Pair<Float, Float>>, val radius: Float) : RegionMark()
@@ -109,7 +109,7 @@ internal sealed class RegionMark {
     data class Oval(val rect: PxRect) : RegionMark()
     data class Smear(val points: List<Pair<Float, Float>>, val radius: Float) : RegionMark()
     data class Arrow(val x1: Float, val y1: Float, val x2: Float, val y2: Float) : RegionMark()
-    data class Label(val text: String, val bounds: PxRect) : RegionMark()
+    data class Label(val text: String, val bounds: PxRect, val fontPx: Float = bounds.height * 0.85f) : RegionMark()
 }
 
 /** [tool] 为空是在拉选区;有工具才是在选区里标注。 */
@@ -448,7 +448,7 @@ internal data class RegionFlow(
                     toolOf(mark), handle, x, y, selection, x, y,
                     markIndex = index,
                     baseMark = mark,
-                    retap = model.selected == index && mark is RegionMark.Label && handle == BoxHandle.Move,
+                    retap = model.selected == index && mark is RegionMark.Label && handle == BoxHandle.Body,
                 ),
             ),
         )
@@ -532,9 +532,10 @@ internal data class RegionFlow(
     }
 
     private fun openText(x: Float, y: Float, selection: PxRect): RegionFlow {
-        val bounds = newLabelBounds(x, y, labelPx, selection) ?: return copy(model = model.copy(drag = null))
+        val font = labelPx.toFloat().coerceAtLeast(8f)
+        val bounds = newLabelBounds(x, y, font, selection) ?: return copy(model = model.copy(drag = null))
         val before = model.marks
-        val marks = before + RegionMark.Label("", bounds)
+        val marks = before + RegionMark.Label("", bounds, font)
         return copy(
             history = history + listOf(before),
             reshaping = false,
@@ -611,7 +612,7 @@ private fun transformMark(base: RegionMark, drag: RegionDrag, x: Float, y: Float
             BoxHandle.End -> RegionMark.Arrow(base.x1, base.y1, x, y)
             else -> RegionMark.Arrow(base.x1 + dx, base.y1 + dy, base.x2 + dx, base.y2 + dy)
         }
-        is RegionMark.Label -> RegionMark.Label(base.text, transformRect(base.bounds, drag, x, y, bounds))
+        is RegionMark.Label -> transformLabel(base, drag, x, y, bounds)
         else -> null
     }
 }
@@ -629,7 +630,7 @@ internal fun hitMark(mark: RegionMark, map: FrameMap, vx: Float, vy: Float, hand
     is RegionMark.Box -> hitBox(mark.rect, map, vx, vy, handlePx).takeUnless { it == BoxHandle.Create }
     is RegionMark.Oval -> hitBox(mark.rect, map, vx, vy, handlePx).takeUnless { it == BoxHandle.Create }
     is RegionMark.Arrow -> hitArrow(mark, map, vx, vy, handlePx)
-    is RegionMark.Label -> hitBox(mark.bounds, map, vx, vy, handlePx).takeUnless { it == BoxHandle.Create }
+    is RegionMark.Label -> hitLabel(mark, map, vx, vy, handlePx)
     else -> null
 }
 
@@ -686,32 +687,140 @@ internal fun hitBox(sel: PxRect, map: FrameMap, vx: Float, vy: Float, handlePx: 
     return BoxHandle.Create
 }
 
-/** 字号跟着框高走，预览和导出用同一个数。 */
-internal fun labelFontPx(bounds: PxRect): Float = bounds.height.coerceAtLeast(1) * 0.85f
+/** 字号是文字自己的属性，不跟着框高变。预览和导出读同一个数。 */
+internal fun labelFontPx(label: RegionMark.Label): Float = label.fontPx.coerceAtLeast(1f)
 
-internal fun measuredLabelWidth(text: String, fontPx: Int): Int {
-    val size = fontPx.coerceAtLeast(1)
-    if (text.isEmpty()) return size * 3
-    return text.fold(0) { acc, ch ->
-        acc + if (ch.code >= CJK_START) size else (size * 0.55f).roundToInt().coerceAtLeast(1)
-    }.coerceAtLeast(size)
+internal fun charWidth(ch: Char, font: Float): Float =
+    if (ch == '\n') 0f else if (ch.code >= CJK_START) font else font * 0.55f
+
+/** 按字宽折行。框和字号按同一比例放大时，折行位置不变。 */
+internal fun wrapText(text: String, fontPx: Float, innerWidth: Float): List<String> {
+    if (text.isEmpty()) return emptyList()
+    val limit = innerWidth.coerceAtLeast(1f)
+    val lines = mutableListOf<String>()
+    var line = ""
+    var width = 0f
+    for (ch in text) {
+        if (ch == '\n') {
+            lines.add(line)
+            line = ""
+            width = 0f
+            continue
+        }
+        val w = charWidth(ch, fontPx)
+        if (line.isNotEmpty() && width + w > limit) {
+            lines.add(line)
+            line = ch.toString()
+            width = w
+        } else {
+            line += ch
+            width += w
+        }
+    }
+    lines.add(line)
+    return lines
 }
 
-internal fun newLabelBounds(x: Float, y: Float, fontPx: Int, limit: PxRect): PxRect? {
-    val font = fontPx.coerceAtLeast(8)
-    val height = (font / 0.85f).roundToInt().coerceAtLeast(font)
-    val width = measuredLabelWidth("", font)
+internal data class LabelRun(val text: String, val x: Float, val baseline: Float)
+
+/**
+ * 文字在框里的排版。框外的行不返回；贴着下沿的一行仍返回，绘制时再按框裁切。
+ * 编辑预览和完成导出都用这份结果。
+ */
+internal fun layoutLabel(text: String, fontPx: Float, bounds: PxRect): List<LabelRun> {
+    val font = fontPx.coerceAtLeast(1f)
+    val padX = font * 0.25f
+    val inner = (bounds.width - padX * 2f).coerceAtLeast(1f)
+    val lineH = font * LABEL_LINE
+    val top = bounds.t + font * 0.2f
+    return wrapText(text, font, inner).mapIndexedNotNull { index, line ->
+        val baseline = top + font * 0.85f + index * lineH
+        val lineTop = baseline - font * 0.85f
+        if (lineTop >= bounds.b) null else LabelRun(line, bounds.l + padX, baseline)
+    }
+}
+
+internal fun layoutLabel(label: RegionMark.Label): List<LabelRun> =
+    layoutLabel(label.text, labelFontPx(label), label.bounds)
+
+/** 移动把手在框顶上方，和上边中点的锚点分开。 */
+internal fun labelGrip(view: ViewRect, handlePx: Float): Pair<Float, Float> {
+    val cx = (view.l + view.r) / 2f
+    return cx to (view.t - handlePx * 1.8f)
+}
+
+internal fun hitLabel(mark: RegionMark.Label, map: FrameMap, vx: Float, vy: Float, handlePx: Float): BoxHandle? {
+    val v = map.viewRectOf(mark.bounds)
+    val grip = labelGrip(v, handlePx)
+    if (hypot(vx - grip.first, vy - grip.second) <= handlePx * 0.65f) return BoxHandle.Move
+    val corners = listOf(
+        BoxHandle.NW to (v.l to v.t),
+        BoxHandle.NE to (v.r to v.t),
+        BoxHandle.SW to (v.l to v.b),
+        BoxHandle.SE to (v.r to v.b),
+    )
+    corners.firstOrNull { (_, point) -> hypot(vx - point.first, vy - point.second) <= handlePx }?.let { return it.first }
+    val withinY = vy in (v.t - handlePx)..(v.b + handlePx)
+    val withinX = vx in (v.l - handlePx)..(v.r + handlePx)
+    if (withinY && kotlin.math.abs(vx - v.l) <= handlePx) return BoxHandle.W
+    if (withinY && kotlin.math.abs(vx - v.r) <= handlePx) return BoxHandle.E
+    if (withinX && kotlin.math.abs(vy - v.t) <= handlePx) return BoxHandle.N
+    if (withinX && kotlin.math.abs(vy - v.b) <= handlePx) return BoxHandle.S
+    if (vx in v.l..v.r && vy in v.t..v.b) return BoxHandle.Body
+    return null
+}
+
+internal fun newLabelBounds(x: Float, y: Float, fontPx: Float, limit: PxRect): PxRect? {
+    val font = fontPx.coerceAtLeast(8f)
+    val height = (font * (0.35f + LABEL_LINE)).roundToInt().coerceAtLeast(8)
+    val width = (font * 6f).roundToInt().coerceAtLeast(height)
     val left = x.roundToInt() - width / 2
     val top = y.roundToInt() - height / 2
     return shiftInside(PxRect(left, top, left + width, top + height), limit)
 }
 
 internal fun reflowLabel(label: RegionMark.Label, text: String, limit: PxRect): RegionMark.Label {
-    val font = labelFontPx(label.bounds).roundToInt().coerceAtLeast(1)
-    val width = measuredLabelWidth(text, font)
-    val raw = PxRect(label.bounds.l, label.bounds.t, label.bounds.l + width, label.bounds.b)
-    val bounds = shiftInside(raw, limit) ?: label.bounds
+    val bounds = shiftInside(label.bounds, limit) ?: label.bounds
     return label.copy(text = text, bounds = bounds)
+}
+
+private fun transformLabel(base: RegionMark.Label, drag: RegionDrag, x: Float, y: Float, limit: PxRect): RegionMark.Label {
+    val origin = base.bounds
+    return when (drag.handle) {
+        BoxHandle.Move -> {
+            val dx = (x - drag.startX).roundToInt().coerceIn(limit.l - origin.l, limit.r - origin.r)
+            val dy = (y - drag.startY).roundToInt().coerceIn(limit.t - origin.t, limit.b - origin.b)
+            base.copy(bounds = PxRect(origin.l + dx, origin.t + dy, origin.r + dx, origin.b + dy))
+        }
+        BoxHandle.Body -> base
+        BoxHandle.E, BoxHandle.W, BoxHandle.N, BoxHandle.S ->
+            base.copy(bounds = resize(origin, drag.handle, x, y, limit))
+        BoxHandle.NE, BoxHandle.NW, BoxHandle.SE, BoxHandle.SW -> scaleLabel(base, drag.handle, x, y, limit)
+        else -> base
+    }
+}
+
+/** 角点按同一比例缩放字号和框，已有的折行保持不变。 */
+private fun scaleLabel(base: RegionMark.Label, handle: BoxHandle, x: Float, y: Float, limit: PxRect): RegionMark.Label {
+    val origin = base.bounds
+    val anchorLeft = handle == BoxHandle.NE || handle == BoxHandle.SE
+    val anchorTop = handle == BoxHandle.SW || handle == BoxHandle.SE
+    val ax = if (anchorLeft) origin.l.toFloat() else origin.r.toFloat()
+    val ay = if (anchorTop) origin.t.toFloat() else origin.b.toFloat()
+    val ox = if (anchorLeft) origin.r.toFloat() else origin.l.toFloat()
+    val oy = if (anchorTop) origin.b.toFloat() else origin.t.toFloat()
+    val orig = hypot(ox - ax, oy - ay).coerceAtLeast(1f)
+    val now = hypot(x - ax, y - ay).coerceAtLeast(8f)
+    val roomW = if (anchorLeft) (limit.r - origin.l).toFloat() else (origin.r - limit.l).toFloat()
+    val roomH = if (anchorTop) (limit.b - origin.t).toFloat() else (origin.b - limit.t).toFloat()
+    val fit = min(roomW / origin.width.coerceAtLeast(1), roomH / origin.height.coerceAtLeast(1))
+    val scale = (now / orig).coerceIn(0.35f, fit.coerceAtLeast(0.35f))
+    val width = (origin.width * scale).roundToInt().coerceAtLeast(8)
+    val height = (origin.height * scale).roundToInt().coerceAtLeast(8)
+    val left = if (anchorLeft) origin.l else origin.r - width
+    val top = if (anchorTop) origin.t else origin.b - height
+    val bounds = shiftInside(PxRect(left, top, left + width, top + height), limit) ?: origin
+    return base.copy(bounds = bounds, fontPx = (base.fontPx * scale).coerceAtLeast(8f))
 }
 
 internal fun shiftInside(rect: PxRect, box: PxRect): PxRect? {
@@ -794,3 +903,4 @@ internal const val MIN_SELECTION_VIEW = 36f
 private const val MIN_MARK = 8
 private const val TEXT_TAP_PX = 12f
 private const val CJK_START = 0x2E80
+private const val LABEL_LINE = 1.25f

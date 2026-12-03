@@ -383,12 +383,35 @@ private fun DrawScope.drawShapeHandles(map: FrameMap, flow: RegionFlow) {
             val end = map.bitmapToView(mark.x2, mark.y2)
             listOf(start, end)
         }
-        is RegionMark.Label -> handlePoints(map.viewRectOf(mark.bounds))
+        is RegionMark.Label -> {
+            val view = map.viewRectOf(mark.bounds)
+            handlePoints(view).forEach { (x, y) -> drawAnchor(x, y) }
+            drawMoveGrip(view)
+            return
+        }
         else -> return
     }
-    points.forEach { (x, y) ->
-        drawCircle(Color.White, 7.dp.toPx(), Offset(x, y))
-        drawCircle(Color(0xFF222222), 7.dp.toPx(), Offset(x, y), style = Stroke(width = 1.5.dp.toPx()))
+    points.forEach { (x, y) -> drawAnchor(x, y) }
+}
+
+private fun DrawScope.drawAnchor(x: Float, y: Float) {
+    drawCircle(Color.White, 7.dp.toPx(), Offset(x, y))
+    drawCircle(Color(0xFF222222), 7.dp.toPx(), Offset(x, y), style = Stroke(width = 1.5.dp.toPx()))
+}
+
+private fun DrawScope.drawMoveGrip(view: ViewRect) {
+    val (gx, gy) = labelGrip(view, 28.dp.toPx())
+    val barW = 28.dp.toPx()
+    val barH = 8.dp.toPx()
+    drawRoundRect(
+        Color.White,
+        topLeft = Offset(gx - barW / 2f, gy - barH / 2f),
+        size = Size(barW, barH),
+        cornerRadius = androidx.compose.ui.geometry.CornerRadius(barH / 2f),
+    )
+    val stemEnd = view.t - 12.dp.toPx()
+    if (stemEnd > gy + barH / 2f) {
+        drawLine(Color.White.copy(alpha = 0.85f), Offset(gx, gy + barH / 2f), Offset(gx, stemEnd), strokeWidth = 2.dp.toPx())
     }
 }
 
@@ -507,38 +530,53 @@ private fun DrawScope.drawLabel(map: FrameMap, label: RegionMark.Label, selected
             size = Size(view.width, view.height),
         )
     }
-    val font = (labelFontPx(label.bounds) * map.scale).coerceAtLeast(1f)
     val placeholder = label.text.isEmpty()
     val shown = if (placeholder) {
         if (editing || selected) RegionCopy.textHint else ""
     } else label.text
-    if (shown.isEmpty()) return
+    if (shown.isEmpty() && !editing) return
+    val font = (labelFontPx(label) * map.scale).coerceAtLeast(1f)
+    val runs = layoutLabel(shown, labelFontPx(label), label.bounds)
     val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
         textSize = font
         typeface = android.graphics.Typeface.DEFAULT_BOLD
         textAlign = android.graphics.Paint.Align.LEFT
     }
     val canvas = drawContext.canvas.nativeCanvas
-    val x = view.l + font * 0.25f
-    val baseline = (view.t + view.b) / 2f + font * 0.32f
+    val checkpoint = canvas.save()
+    canvas.clipRect(view.l, view.t, view.r, view.b)
     if (placeholder) {
         paint.style = android.graphics.Paint.Style.FILL
         paint.color = android.graphics.Color.argb(150, 255, 255, 255)
-        canvas.drawText(shown, x, baseline, paint)
-        return
+        runs.forEach { run ->
+            val (x, y) = map.bitmapToView(run.x, run.baseline)
+            canvas.drawText(run.text, x, y, paint)
+        }
+    } else {
+        paint.style = android.graphics.Paint.Style.STROKE
+        paint.strokeWidth = (font / 8f).coerceAtLeast(2f)
+        paint.color = android.graphics.Color.BLACK
+        runs.forEach { run ->
+            val (x, y) = map.bitmapToView(run.x, run.baseline)
+            canvas.drawText(run.text, x, y, paint)
+        }
+        paint.style = android.graphics.Paint.Style.FILL
+        paint.color = android.graphics.Color.WHITE
+        runs.forEach { run ->
+            val (x, y) = map.bitmapToView(run.x, run.baseline)
+            canvas.drawText(run.text, x, y, paint)
+        }
     }
-    paint.style = android.graphics.Paint.Style.STROKE
-    paint.strokeWidth = (font / 8f).coerceAtLeast(2f)
-    paint.color = android.graphics.Color.BLACK
-    canvas.drawText(shown, x, baseline, paint)
-    paint.style = android.graphics.Paint.Style.FILL
-    paint.color = android.graphics.Color.WHITE
-    canvas.drawText(shown, x, baseline, paint)
+    canvas.restoreToCount(checkpoint)
     if (!editing) return
-    val caretX = x + paint.measureText(label.text) + font * 0.12f
+    val caretRun = runs.lastOrNull()
+    val caretX = if (caretRun == null || placeholder) view.l + font * 0.25f
+    else map.bitmapToView(caretRun.x, caretRun.baseline).first + paint.measureText(caretRun.text) + font * 0.12f
+    val caretY = if (caretRun == null) view.t + font * 0.2f
+    else map.bitmapToView(caretRun.x, caretRun.baseline).second - font * 0.75f
     drawRect(
         Color(0xFF8CB4FF),
-        topLeft = Offset(caretX, baseline - font * 0.75f),
+        topLeft = Offset(caretX, caretY),
         size = Size((font * 0.08f).coerceAtLeast(2f), font * 0.9f),
     )
 }

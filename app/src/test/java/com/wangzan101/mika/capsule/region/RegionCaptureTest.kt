@@ -463,55 +463,102 @@ class RegionCaptureTest {
         assertTrue(baked.contentEquals(direct))
     }
 
-    @Test fun textScalesWithTheBoxAndUndoKeepsOneStepPerEdit() {
+    @Test fun textHandlesScaleWrapClipAndMoveWithoutBakingChrome() {
         val map = FrameMap.of(200, 400, 200, 400)
+        val text = "一二三四五六七八"
+        val original = RegionMark.Label(text, PxRect(30, 50, 110, 130), fontPx = 20f)
         var flow = RegionFlow(
             stage = RegionStage.Editing,
             tool = RegionTool.Text,
-            labelPx = 24,
-            model = EditorModel(200, 400, selection = PxRect(0, 0, 180, 180)),
+            model = EditorModel(
+                200, 400,
+                selection = PxRect(0, 0, 180, 180),
+                marks = listOf(original),
+                selected = 0,
+            ),
             hintConsumed = true,
         )
-        flow = flow.pointerDown(map, 60f, 70f, 12f)
+        val beforeLines = layoutLabel(original).map { it.text }
+        assertTrue(beforeLines.size > 1)
+        val bodyX = 70f
+        val bodyY = 90f
+        assertEquals(BoxHandle.Body, hitLabel(original, map, bodyX, bodyY, 16f))
+        flow = flow.pointerDown(map, bodyX, bodyY, 16f)
+        assertEquals(BoxHandle.Body, flow.model.drag?.handle)
+        flow = flow.pointerMove(map, bodyX + 28f, bodyY + 20f)
         flow = flow.pointerUp(map)
-        flow = flow.typeText("会议")
-        val placed = flow.model.marks.single() as RegionMark.Label
-        assertEquals(labelFontPx(placed.bounds), placed.bounds.height * 0.85f, 0.01f)
-        val bodyX = (placed.bounds.l + placed.bounds.r) / 2f
-        val bodyY = (placed.bounds.t + placed.bounds.b) / 2f
-        flow = flow.pick(RegionTool.Mosaic).pick(RegionTool.Text)
-        assertNull(flow.model.selected)
-        assertNull(flow.model.editing)
-        flow = flow.pointerDown(map, bodyX, bodyY, 10f)
-        flow = flow.pointerUp(map)
-        assertEquals(0, flow.model.selected)
-        assertNull(flow.model.editing)
-        flow = flow.pointerDown(map, bodyX, bodyY, 10f)
-        flow = flow.pointerUp(map)
-        assertEquals(0, flow.model.editing)
-        flow = flow.finishTyping()
-        val beforeMove = flow.model.marks.single() as RegionMark.Label
-        flow = flow.pointerDown(map, bodyX, bodyY, 10f)
+        assertEquals(original, flow.model.marks.single())
+        assertTrue(flow.history.isEmpty())
+
+        val grip = labelGrip(map.viewRectOf(original.bounds), 16f)
+        assertEquals(BoxHandle.Move, hitLabel(original, map, grip.first, grip.second, 16f))
+        flow = flow.pointerDown(map, grip.first, grip.second, 16f)
         assertEquals(BoxHandle.Move, flow.model.drag?.handle)
-        flow = flow.pointerMove(map, bodyX + 24f, bodyY + 16f)
+        flow = flow.pointerMove(map, grip.first + 24f, grip.second + 16f)
         flow = flow.pointerUp(map)
         val moved = flow.model.marks.single() as RegionMark.Label
-        assertTrue(moved.bounds.l > beforeMove.bounds.l)
-        assertEquals("会议", moved.text)
-        flow = flow.pointerDown(map, moved.bounds.r.toFloat(), moved.bounds.b.toFloat(), 12f)
+        assertTrue(moved.bounds.l > original.bounds.l)
+        assertEquals(original.fontPx, moved.fontPx, 0.01f)
+        assertEquals(original.bounds.width, moved.bounds.width)
+        assertEquals(original.bounds.height, moved.bounds.height)
+        assertEquals(1, flow.history.size)
+
+        val midX = moved.bounds.r.toFloat()
+        val midY = (moved.bounds.t + moved.bounds.b) / 2f
+        assertEquals(BoxHandle.E, hitLabel(moved, map, midX, midY, 12f))
+        flow = flow.pointerDown(map, midX, midY, 12f)
+        flow = flow.pointerMove(map, midX - 24f, midY)
+        flow = flow.pointerUp(map)
+        val narrower = flow.model.marks.single() as RegionMark.Label
+        assertTrue(narrower.bounds.width < moved.bounds.width)
+        assertEquals(moved.bounds.height, narrower.bounds.height)
+        assertEquals(moved.fontPx, narrower.fontPx, 0.01f)
+        assertTrue(layoutLabel(narrower).size >= layoutLabel(moved).size)
+        assertEquals(1, flow.history.size)
+
+        val topX = (narrower.bounds.l + narrower.bounds.r) / 2f
+        val topY = narrower.bounds.t.toFloat()
+        assertEquals(BoxHandle.N, hitLabel(narrower, map, topX, topY, 12f))
+        flow = flow.pointerDown(map, topX, topY, 12f)
+        flow = flow.pointerMove(map, topX, topY + 36f)
+        flow = flow.pointerUp(map)
+        val shorter = flow.model.marks.single() as RegionMark.Label
+        assertTrue(shorter.bounds.height < narrower.bounds.height)
+        assertEquals(narrower.bounds.width, shorter.bounds.width)
+        assertEquals(narrower.fontPx, shorter.fontPx, 0.01f)
+        val wrapped = wrapText(shorter.text, shorter.fontPx, shorter.bounds.width.toFloat())
+        val visible = layoutLabel(shorter)
+        assertTrue(wrapped.size > visible.size)
+        assertTrue(visible.all { it.baseline - shorter.fontPx * 0.85f < shorter.bounds.b })
+        assertEquals(layoutLabel(shorter), layoutLabel(shorter.text, shorter.fontPx, shorter.bounds))
+        assertEquals(1, flow.history.size)
+
+        val cornerX = shorter.bounds.r.toFloat()
+        val cornerY = shorter.bounds.b.toFloat()
+        flow = flow.pointerDown(map, cornerX, cornerY, 12f)
         assertEquals(BoxHandle.SE, flow.model.drag?.handle)
-        flow = flow.pointerMove(map, moved.bounds.r + 30f, moved.bounds.b + 24f)
+        flow = flow.pointerMove(map, cornerX + 36f, cornerY + 36f)
         flow = flow.pointerUp(map)
         val scaled = flow.model.marks.single() as RegionMark.Label
-        assertTrue(scaled.bounds.height > moved.bounds.height)
-        assertTrue(labelFontPx(scaled.bounds) > labelFontPx(beforeMove.bounds))
-        assertEquals(2, flow.history.size)
+        assertTrue(scaled.fontPx > shorter.fontPx + 1f)
+        assertTrue(scaled.bounds.width > shorter.bounds.width)
+        assertTrue(scaled.bounds.height > shorter.bounds.height)
+        val scale = scaled.fontPx / shorter.fontPx
+        val grown = PxRect(
+            shorter.bounds.l,
+            shorter.bounds.t,
+            shorter.bounds.l + kotlin.math.round(shorter.bounds.width * scale).toInt(),
+            shorter.bounds.t + kotlin.math.round(shorter.bounds.height * scale).toInt(),
+        )
+        assertEquals(
+            layoutLabel(shorter.text, shorter.fontPx, shorter.bounds).map { it.text },
+            layoutLabel(shorter.text, shorter.fontPx * scale, grown).map { it.text },
+        )
         assertEquals(listOf(scaled), flow.exportMarks())
+        assertTrue(flow.exportMarks().none { it !is RegionMark.Label })
         flow = flow.undo()
-        assertEquals(beforeMove, flow.model.marks.single())
-        flow = flow.undo()
-        assertTrue(flow.model.marks.isEmpty())
-        assertEquals(flow, flow.undo())
+        assertEquals(original, flow.model.marks.single())
+        assertTrue(flow.history.isEmpty())
     }
 
     @Test fun textOutsideTheCropOrUnderMosaicIsDroppedAndCoordinatesAreCropLocal() {

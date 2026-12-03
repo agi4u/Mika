@@ -95,19 +95,26 @@ internal object RegionBitmap {
     }
 
     private fun drawLabel(canvas: Canvas, mark: RegionMark.Label) {
-        if (mark.text.isEmpty()) return
+        val runs = layoutLabel(mark)
+        if (runs.isEmpty()) return
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = labelFontPx(mark.bounds)
+            textSize = labelFontPx(mark)
             typeface = Typeface.DEFAULT_BOLD
         }
-        val y = mark.bounds.b - paint.textSize * 0.12f
-        val x = mark.bounds.l.toFloat()
+        val checkpoint = canvas.save()
+        canvas.clipRect(
+            mark.bounds.l.toFloat(),
+            mark.bounds.t.toFloat(),
+            mark.bounds.r.toFloat(),
+            mark.bounds.b.toFloat(),
+        )
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = (paint.textSize / 6f).coerceAtLeast(2f)
         paint.color = Color.BLACK
-        canvas.drawText(mark.text, x, y, paint)
+        runs.forEach { canvas.drawText(it.text, it.x, it.baseline, paint) }
         paint.style = Paint.Style.FILL
         paint.color = Color.WHITE
-        canvas.drawText(mark.text, x, y, paint)
+        runs.forEach { canvas.drawText(it.text, it.x, it.baseline, paint) }
+        canvas.restoreToCount(checkpoint)
     }
 }
