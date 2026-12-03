@@ -35,6 +35,8 @@ import com.wangzan101.mika.ui.theme.MikaTheme
 import com.wangzan101.mika.ui.theme.animationsOff
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -55,6 +57,8 @@ internal fun CapsuleController.startRegionCapture() {
  * 调用前须已把 [capturing] 立为 true,框选期间胶囊和扇形都保持藏着。
  */
 internal suspend fun CapsuleController.runRegionCapture(snapshot: CardInputUi, into: CardView.Chat?) {
+    val job = currentCoroutineContext().job
+    regionSession.begin(job)
     var conceal: OverlayConceal? = null
     var bitmap: Bitmap? = null
     var pending: PendingScreen? = null
@@ -113,6 +117,7 @@ internal suspend fun CapsuleController.runRegionCapture(snapshot: CardInputUi, i
             }
         }
     } finally {
+        regionSession.finished(job)
         bitmap?.let { if (!it.isRecycled) it.recycle() }
         conceal?.restore()
         capturing = false
@@ -236,6 +241,7 @@ private suspend fun CapsuleController.editRegion(bitmap: Bitmap, insetTop: Int, 
             return@suspendCancellableCoroutine
         }
         window = opened
+        regionSession.attach { opened.close() }
         opened.setFullScreen(true)
         opened.fillContent()
         opened.setFocusable(true, showIme = false)

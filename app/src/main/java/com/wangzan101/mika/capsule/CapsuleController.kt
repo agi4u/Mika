@@ -124,6 +124,8 @@ class CapsuleController(
 
     /** 正在截屏(浮层藏着):这时的点按、再截都不算。 */
     internal var capturing = false
+    /** 正在进行的框选:胶囊收起、拆掉时随 [hide] 一起关掉(见 [RegionSession])。 */
+    internal val regionSession = com.wangzan101.mika.capsule.region.RegionSession()
     /** 在卡片里发了话的那个对话:展开时跟着它的任务,好看到回答。 */
     internal var follow: String? = null
     /** 空闲卡片接着的最近那段对话(点开空闲图标时读一次)。 */
