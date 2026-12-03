@@ -113,7 +113,8 @@ internal fun CapsuleController.openWindows(service: ScreenAccessibility): Overla
     // 新加的面板窗口先藏起来:没在说话时它不该在屏幕上留任何东西
     syncPanelWindow()
     for (it in listOf(ball, cardW)) it.onResize(::place)
-    ball.onTouch {
+    ball.onTouch { e ->
+        if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) Log.i(TAG, "ball-down ${e.rawX},${e.rawY}")
         // Replacing the half-circle on ACTION_DOWN would turn the same touch into a full-ball click.
         if (!edgeHidden) wake()
     }
@@ -203,6 +204,8 @@ internal fun CapsuleController.resetCard() {
 
 /** 几个窗口交替时显式显隐;空内容只负责排版,不承担把系统窗口旧帧撤下屏幕的职责。扇形窗口在扇形开着、收起动效放完前显示。 */
 internal fun CapsuleController.syncWindowVisibility() {
+    // 截屏和框选期间由 conceal 管可见性,这里再改会把已经藏起的球和卡片露回去
+    if (capturing) return
     val visible = capsuleWindowVisibility(expanded, cardOut, closing, arcOpen, arcClosing, launching)
     window?.setVisible(visible.capsule)
     cardWindow?.setVisible(visible.card)
@@ -215,6 +218,7 @@ internal fun CapsuleController.syncWindowVisibility() {
  * 系统画布上会留着最后一帧「转文字…」,面板看上去就卡在屏幕上了。
  */
 internal fun CapsuleController.syncPanelWindow() {
+    if (capturing) return
     val w = panelWindow ?: return
     // 扇形「说话」没有手指按着,面板上的「取消」要点得到:这时面板接触摸(压暗的那层也接住,不传给下面的 App);
     // 长按说话时手指那一串在一颗上,面板仍不接

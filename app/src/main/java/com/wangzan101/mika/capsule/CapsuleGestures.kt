@@ -18,6 +18,7 @@ import com.wangzan101.mika.capsule.CapsuleController.Companion.TAG
  * 从扇形「说话」开始、还在听时马上发出;扇形开着时收起;能出扇形时马上展开扇形,有急事、App 已交到你手上时照旧直接展开卡片。
  */
 internal fun CapsuleController.tapCapsule() {
+    Log.i(TAG, "ball-tap capturing=$capturing")
     val n = note
     clearNote()
     if (n != null) {
@@ -116,7 +117,7 @@ internal fun CapsuleController.freshChat(fresh: Boolean) {
 
 /** 收起卡片:输入框马上收起(焦点还给下面的 App),卡片缩回那一颗的方位后([closed])才真的收起;关了动画时直接收起。 */
 internal fun CapsuleController.collapse() {
-    if (!expanded) return
+    if (capturing || !expanded) return
     closeInput()
     if (closing) return
     if (animationsOff(context) || card == null) {

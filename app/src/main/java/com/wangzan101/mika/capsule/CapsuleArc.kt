@@ -14,6 +14,16 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import android.view.HapticFeedbackConstants
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import com.wangzan101.mika.capsule.region.CameraPress
+import com.wangzan101.mika.capsule.region.RegionCopy
+import androidx.compose.ui.semantics.onLongClick
+import kotlin.math.hypot
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -77,8 +87,8 @@ internal fun CapsuleController.ArcOverlay() {
     val view = LocalView.current
     MikaTheme(reduceMotion = animationsOff(context)) {
         ArcContent(
-            arcItems, frame, closing = arcClosing, onItem = ::onArcItem, onClose = { closeArc() }, onClosed = ::arcClosed,
-            onShown = { focusFirstArcEntry(view) },
+            arcItems, frame, closing = arcClosing, onItem = ::onArcItem, onItemLong = ::onArcItemLong,
+            onClose = { closeArc() }, onClosed = ::arcClosed, onShown = { focusFirstArcEntry(view) },
         )
     }
 }
@@ -97,12 +107,14 @@ internal fun CapsuleController.ArcOverlay() {
 internal fun ArcContent(
     items: List<ArcItem>, frame: ArcFrame, onItem: (ArcItem) -> Unit, onClose: () -> Unit,
     closing: Boolean = false, onClosed: () -> Unit = {}, onShown: () -> Unit = {},
+    onItemLong: ((ArcItem) -> Unit)? = null,
 ) {
     if (items.isEmpty() || items.size != frame.spots.size) return
     val still = MikaTheme.reduceMotion
     val shown = remember { Animatable(if (still) 1f else 0f) }
     val total = ARC_IN_MS + ARC_STAGGER_MS * (items.size - 1).coerceAtLeast(0)
     val pick by rememberUpdatedState(onItem)
+    val longPick by rememberUpdatedState(onItemLong)
     val done by rememberUpdatedState(onClosed)
     val shut by rememberUpdatedState(closing)
     val dismiss by rememberUpdatedState(onClose)
@@ -143,6 +155,9 @@ internal fun ArcContent(
                     val spot = frame.spots[i]
                     ArcEntry(
                         item, labelFirst = right, order = i, close = close, onClick = { tap(item) },
+                        onRegion = longPick?.takeIf { item.isAskScreen() }?.let { handler ->
+                            { if (!shut) handler(item) }
+                        },
                         modifier = Modifier.graphicsLayer {
                             val p = MikaMotion.Decelerate.transform(((shown.value * total - i * ARC_STAGGER_MS) / ARC_IN_MS).coerceIn(0f, 1f))
                             // 从胶囊中心挪到自己的位置,同时放大、淡入;缩放以按钮为中心
@@ -181,21 +196,75 @@ internal fun ArcContent(
     }
 }
 
-/** 一个入口:按钮和它的标签一起是一个按钮(点哪儿都算),读屏读标签全文。 */
+/** 一个入口:按钮和它的标签一起是一个按钮(点哪儿都算),读屏读标签全文。
+ * 「问这一屏」另有长按:整行都能长按,到点算长按之后松手不再算短按,也不把这一下交给外面收起扇形。 */
 @Composable
-private fun ArcEntry(item: ArcItem, labelFirst: Boolean, order: Int, close: CustomAccessibilityAction, onClick: () -> Unit, modifier: Modifier) {
+private fun ArcEntry(
+    item: ArcItem, labelFirst: Boolean, order: Int, close: CustomAccessibilityAction,
+    onClick: () -> Unit, onRegion: (() -> Unit)?, modifier: Modifier,
+) {
     val text = arcLabel(item)
     val tone = ArcTone.of(item)
+    val click = rememberUpdatedState(onClick)
+    val longClick = rememberUpdatedState(onRegion)
+    val view = LocalView.current
     Row(
         modifier
             .clearAndSetSemantics {
                 contentDescription = text
                 role = Role.Button
-                onClick { onClick(); true }
+                onClick { click.value(); true }
+                if (onRegion != null) onLongClick(label = RegionCopy.action) { longClick.value?.invoke(); true }
                 customActions = listOf(close)
                 traversalIndex = order.toFloat()
             }
-            .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onClick),
+            .then(
+                if (onRegion != null) Modifier.pointerInput(Unit) {
+                    val slop = viewConfiguration.touchSlop
+                    val timeout = viewConfiguration.longPressTimeoutMillis
+                    coroutineScope {
+                        val scope = this
+                        awaitEachGesture {
+                            val down = awaitFirstDown()
+                            val press = CameraPress(slop)
+                            press.down()
+                            var armed = false
+                            val job = scope.launch {
+                                delay(timeout)
+                                if (press.longPress()) {
+                                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                    armed = true
+                                }
+                            }
+                            down.consume()
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    change.consume()
+                                    val dist = hypot(
+                                        (change.position.x - down.position.x).toDouble(),
+                                        (change.position.y - down.position.y).toDouble(),
+                                    ).toFloat()
+                                    press.move(dist)
+                                    if (!change.pressed) {
+                                        val release = press.up()
+                                        job.cancel()
+                                        // 长按在松手时才收扇形、开框选,这一串触摸都由这一行吃掉,不会点穿到下面的 App
+                                        when {
+                                            armed -> longClick.value?.invoke()
+                                            release == CameraPress.Release.Click -> click.value()
+                                        }
+                                        break
+                                    }
+                                }
+                            } finally {
+                                job.cancel()
+                            }
+                        }
+                    }
+                } else Modifier.clickable(remember { MutableInteractionSource() }, indication = null, onClick = { click.value() })
+            ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(LABEL_GAP),
     ) {

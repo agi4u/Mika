@@ -1,5 +1,6 @@
 package com.wangzan101.mika.capsule
 
+import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import com.wangzan101.mika.R
@@ -10,7 +11,6 @@ import java.util.UUID
 import kotlinx.coroutines.withContext
 import com.wangzan101.mika.MikaApp
 import com.wangzan101.mika.cap.phone.a11y.MainScreenCapture
-import com.wangzan101.mika.cap.phone.a11y.OverlayWindow
 import com.wangzan101.mika.cap.phone.a11y.awaitOverlaysGone
 import com.wangzan101.mika.cap.phone.a11y.ScreenAccessibility
 import com.wangzan101.mika.task.ConfirmationNotifier
@@ -25,6 +25,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import com.wangzan101.mika.capsule.CapsuleController.Companion.IME_GONE_MS
+import com.wangzan101.mika.capsule.CapsuleController.Companion.TAG
 import com.wangzan101.mika.capsule.CapsuleController.Companion.IME_POLL_MS
 
 // 胶囊:输入框、发送与截屏附图
@@ -137,6 +138,7 @@ internal fun CapsuleController.deliver(c: CardView, kind: CardInputKind, shot: C
  * 扇形的「问这一屏」给了 [into]:就是那张聊天卡片(有任务在进行时是新对话,见 [launchTarget]),不再按 [CapsuleCards.of] 挑。
  */
 internal fun CapsuleController.previewScreen(into: CardView.Chat? = null) {
+    Log.i(TAG, "gesture=double-tap-screen")
     val v = view ?: return
     if (capturing) return
     scope.launch {
@@ -158,6 +160,7 @@ internal fun CapsuleController.previewScreen(into: CardView.Chat? = null) {
 
 /** 卡片里的截屏按钮:截下来挂在输入框上面,补不补一句都行。 */
 internal fun CapsuleController.captureForCard() {
+    Log.i(TAG, "gesture=camera-click")
     if (capturing) return
     scope.launch {
         val shot = captureScreen() ?: return@launch
@@ -167,50 +170,75 @@ internal fun CapsuleController.captureForCard() {
 }
 
 /**
+ * 藏起 Mika 自己的全部浮层后截下主屏。普通截屏截完就把浮层放回来;
+ * 区域截图要拿着这一帧去框选,[keepHidden] 时由返回的 [FreshShot.conceal] 负责恢复。
+ * 前台是 Mika 自己、没授权、截不到时为 null,浮层已经恢复。
+ */
+internal suspend fun CapsuleController.takeFreshShot(keepHidden: Boolean): FreshShot? {
+    val service = windowOn ?: return null
+    if (window == null || cardWindow == null) return null
+    if (inputUi.open) {
+        closeInput()
+        withTimeoutOrNull(IME_GONE_MS) { while (imeTop != null) delay(IME_POLL_MS) }
+    }
+    val store = (context.applicationContext as MikaApp).appAccess
+    val sources = MainScreenCapture.sourcePackages(service) ?: return null
+    if (context.packageName in sources || !store.current().available) return null
+    for (pkg in sources) {
+        if (!store.current().canShare(pkg) && !com.wangzan101.mika.cap.phone.a11y.requestScreenShare(service, store, pkg, appLabel(pkg))) return null
+    }
+    val conceal = service.overlays().conceal()
+    var keep = false
+    try {
+        // 扇形刚收起时可能还在屏幕上;conceal 把还显示的窗口藏起来后,等它们真的下去再截
+        awaitOverlaysGone(listOf(arcWindow, window, cardWindow, panelWindow))
+        service.overlays().awaitFrames()
+        if (MainScreenCapture.sourcePackages(service) != sources || sources.any { !store.current().canShare(it) }) return null
+        val (shot, read) = MainScreenCapture.shoot(service)
+        if (MainScreenCapture.sourcePackages(service) != sources || sources.any { !store.current().canShare(it) }) {
+            (shot as? ScreenAccessibility.MainShot.Ok)?.bitmap?.recycle()
+            return null
+        }
+        val result = FreshShot(sources, service.overlays().area(), shot, read, if (keepHidden) conceal else null)
+        keep = keepHidden
+        return result
+    } finally {
+        if (!keep) conceal.restore()
+    }
+}
+
+/**
  * 截下用户此刻的屏幕:输入框开着先收起(等输入法下去),浮层藏起来、真的从屏幕上下去了再截,截完马上出来、一颗上闪一下;
  * 再在后台整理屏上的字。前台是 Mika 自己、截不到时为 null。
  */
 internal suspend fun CapsuleController.captureScreen(): CapturedScreen? {
     val service = windowOn ?: return null
-    val w = window ?: return null
-    val c = cardWindow ?: return null
     capturing = true
     try {
-        if (inputUi.open) {
-            closeInput()
-            withTimeoutOrNull(IME_GONE_MS) { while (imeTop != null) delay(IME_POLL_MS) }
-        }
-        // 空着的那个窗口(展开时一颗那个、收起时卡片那个)不画东西,不用等它;已经藏着的(扇形刚收起、胶囊为扇形入口让开)不用再藏,
-        // 刚藏起来的在截之前等它真的下去(见 awaitOverlaysGone)
-        suspend fun <T> OverlayWindow.hidden(block: suspend () -> T): T = if (visible && height > 0) hiddenWhile(block) else block()
-        val store = (context.applicationContext as MikaApp).appAccess
-        val sources = MainScreenCapture.sourcePackages(service) ?: return null
-        if (context.packageName in sources || !store.current().available) return null
-        for (pkg in sources) {
-            if (!store.current().canShare(pkg) && !com.wangzan101.mika.cap.phone.a11y.requestScreenShare(service, store, pkg, appLabel(pkg))) return null
-        }
-        val capture = w.hidden { c.hidden {
-            // 问这一屏不用等读盘时,扇形窗口刚藏起来可能还在屏幕上:等它下去,扇形不进截图
-            awaitOverlaysGone(listOf(arcWindow, w, c))
-            if (MainScreenCapture.sourcePackages(service) != sources || sources.any { !store.current().canShare(it) }) null
-            else MainScreenCapture.shoot(service)
-        } } ?: return null
-        val (shot, read) = capture
-        if (MainScreenCapture.sourcePackages(service) != sources || sources.any { !store.current().canShare(it) }) {
-            (shot as? ScreenAccessibility.MainShot.Ok)?.bitmap?.recycle()
-            return null
-        }
+        val fresh = takeFreshShot(keepHidden = false) ?: return null
         flash++
         wake()
-        val area = service.overlays().area()
-        val r = MainScreenCapture.build(service, shot, read, area.insetTop, area.insetBottom) { ConfirmationNotifier.appLabel(context, it) }
-        if (sources.any { !store.current().canShare(it) } || MainScreenCapture.sourcePackages(service) != sources) return null
+        val area = fresh.area
+        val r = MainScreenCapture.build(service, fresh.shot, fresh.read, area.insetTop, area.insetBottom) { ConfirmationNotifier.appLabel(context, it) }
+        val store = (context.applicationContext as MikaApp).appAccess
+        if (fresh.sources.any { !store.current().canShare(it) } || MainScreenCapture.sourcePackages(service) != fresh.sources) return null
         val captured = (r as? MainScreenCapture.Result.Captured)?.shot ?: return null
-        return CapturedScreen(captured.jpeg, captured.screen, sources)
+        return CapturedScreen(captured.jpeg, captured.screen, fresh.sources)
     } finally {
         capturing = false
+        syncWindowVisibility()
+        syncPanelWindow()
     }
 }
+
+/** 一次静默截屏。[conceal] 非空时浮层还藏着,用完要恢复。 */
+internal class FreshShot(
+    val sources: Set<String>,
+    val area: com.wangzan101.mika.cap.phone.a11y.OverlayArea,
+    val shot: ScreenAccessibility.MainShot,
+    val read: com.wangzan101.mika.cap.phone.a11y.ScreenRead?,
+    val conceal: com.wangzan101.mika.cap.phone.a11y.OverlayConceal?,
+)
 
 /**
  * 在对话 [conversationId] 里开始说 [text];别的任务在跑时排上,不丢。卡片接着跟这个对话;

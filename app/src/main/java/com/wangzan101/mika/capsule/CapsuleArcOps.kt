@@ -1,5 +1,7 @@
 package com.wangzan101.mika.capsule
 
+import android.util.Log
+
 import android.view.Gravity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -14,6 +16,7 @@ import com.wangzan101.mika.cap.phone.a11y.OverlayPlacement
 import com.wangzan101.mika.capsule.CapsuleController.Companion.BALL_DP
 import com.wangzan101.mika.capsule.CapsuleController.Companion.EDGE_MARGIN_DP
 import com.wangzan101.mika.capsule.CapsuleController.Companion.NOTE_SENT_MS
+import com.wangzan101.mika.capsule.CapsuleController.Companion.TAG
 import com.wangzan101.mika.ui.theme.animationsOff
 import kotlin.math.ceil
 import kotlinx.coroutines.CoroutineStart
@@ -244,6 +247,38 @@ internal fun CapsuleController.onArcItem(item: ArcItem) {
             LaunchEntry.Teach -> openTeach()
             LaunchEntry.OpenMika -> open(null)
             LaunchEntry.MiniApp -> openMiniApp(item.slot.taskId)
+        }
+    }
+}
+
+/**
+ * 长按扇形「问这一屏」:先立刻收起扇形并让胶囊接着让开,再走和相机长按同一套框选。
+ * 完成才打开 [launchTarget] 那张卡片并挂上选区,不自动发出;取消不打开卡片、不重开扇形。
+ * 先立 [capturing],避免 [launchCard] 在框选开始前就把胶囊放回来。
+ */
+internal fun CapsuleController.onArcItemLong(item: ArcItem) {
+    if (!item.isAskScreen()) return
+    startAskScreenRegionCapture()
+}
+
+internal fun CapsuleController.startAskScreenRegionCapture() {
+    Log.i(TAG, "gesture=ask-screen-long-press")
+    if (!arcOpen || arcClosing || capturing) return
+    // 先让开再收扇形:收起时同步窗口可见性不会把胶囊放回来;随后立 capturing,框选期间不再改可见性
+    launching = true
+    closeArc(instant = true)
+    capturing = true
+    launchCard {
+        try {
+            val target = launchTarget() ?: return@launchCard
+            runRegionCapture(inputUi, into = target)
+        } finally {
+            // launchTarget 失败或中途取消时,不要把 capturing 留在 true、点不了胶囊
+            if (capturing) {
+                capturing = false
+                syncWindowVisibility()
+                syncPanelWindow()
+            }
         }
     }
 }

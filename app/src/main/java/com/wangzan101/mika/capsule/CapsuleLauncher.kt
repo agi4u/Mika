@@ -48,6 +48,9 @@ sealed interface ArcItem {
     /** 固定四格里的一格;[label] 是按钮旁给人看的字(常用任务用它的标题)。 */
     data class Slot(val slot: LaunchSlot, val label: String) : ArcItem
 
+    /** 是不是「问这一屏」这一格:只有这一格长按才进区域截图,别的入口没有。 */
+    fun isAskScreen(): Boolean = this is Slot && slot.entry == LaunchEntry.AskScreen
+
     /** 收起胶囊。不能换、不能删。 */
     data object Hide : ArcItem
 }
