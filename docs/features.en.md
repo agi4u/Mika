@@ -77,7 +77,7 @@ Without opening an app, Mika reads and writes SMS (verification codes included),
 - While you are in another app, a floating Mika capsule at the screen edge shows background task progress, things that need you, and results.
 - **Tap the capsule** and an arc of shortcuts opens along the capsule's edge. From top to bottom:
   - "See progress" / "See result": only while a task is running or just finished. Tap it to open that task's card, where you can add a message, stop it or read the result. While a background page is running, or there are new reminders, it becomes "See background page" or "See reminders".
-  - "Ask about this screen": sends the screen you are looking at to Mika. Add a line in the card, such as "how should I reply to this" or "note this down", and send.
+  - "Ask about this screen": tap it to attach the screen you are looking at to the card, add a line such as "how should I reply to this" or "note this down", and send. Long-press it to select a region first, optionally add mosaic, boxes, circles, arrows and text, then attach it; nothing is sent automatically. Long-pressing the camera in the typing card does the same region capture.
   - "Talk": tap to start listening; it sends when you stop talking. Not shown when voice input is off.
   - "Type": opens the card ready for typing.
   - "Saved tasks": lists your saved tasks. Tap one to send it right away; a task with blanks opens a form in the card so you fill them in first.
