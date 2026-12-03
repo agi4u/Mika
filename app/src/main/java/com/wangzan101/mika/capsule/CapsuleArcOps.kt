@@ -1,7 +1,5 @@
 package com.wangzan101.mika.capsule
 
-import android.util.Log
-
 import android.view.Gravity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -16,7 +14,6 @@ import com.wangzan101.mika.cap.phone.a11y.OverlayPlacement
 import com.wangzan101.mika.capsule.CapsuleController.Companion.BALL_DP
 import com.wangzan101.mika.capsule.CapsuleController.Companion.EDGE_MARGIN_DP
 import com.wangzan101.mika.capsule.CapsuleController.Companion.NOTE_SENT_MS
-import com.wangzan101.mika.capsule.CapsuleController.Companion.TAG
 import com.wangzan101.mika.ui.theme.animationsOff
 import kotlin.math.ceil
 import kotlinx.coroutines.CoroutineStart
@@ -262,9 +259,8 @@ internal fun CapsuleController.onArcItemLong(item: ArcItem) {
 }
 
 internal fun CapsuleController.startAskScreenRegionCapture() {
-    Log.i(TAG, "gesture=ask-screen-long-press")
     if (!arcOpen || arcClosing || capturing) return
-    // 先让开再收扇形:收起时同步窗口可见性不会把胶囊放回来;随后立 capturing,框选期间不再改可见性
+    // 先让开再收扇形:收起时同步窗口可见性不会把胶囊放回来;随后立 capturing,框选期间胶囊的点按不算
     launching = true
     closeArc(instant = true)
     capturing = true

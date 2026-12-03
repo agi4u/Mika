@@ -1,7 +1,6 @@
 package com.wangzan101.mika.capsule.region
 
 import android.graphics.Bitmap
-import android.util.Log
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -171,7 +170,6 @@ internal fun RegionCaptureOverlay(
     // 窗口被系统拆掉时也要结束这次框选,否则 capturing 会一直为真,胶囊再点不开。
     DisposableEffect(Unit) {
         onDispose {
-            Log.i("MikaRegion", "overlay-disposed")
             finish(onCancel)
         }
     }
@@ -179,18 +177,10 @@ internal fun RegionCaptureOverlay(
         Modifier.fillMaxSize().testTag("region-overlay").onSizeChanged { size ->
             sizes.width = size.width
             sizes.height = size.height
-            if (size.width > 0 && size.height > 0) {
-                val map = FrameMap.of(size.width, size.height, bitmap.width, bitmap.height)
-                Log.i(
-                    "MikaRegion",
-                    "frame view=${size.width}x${size.height} bmp=${bitmap.width}x${bitmap.height} scale=${map.scale} origin=${map.originX},${map.originY} content=${map.contentW}x${map.contentH} inset=$insetTopPx,$insetBottomPx",
-                )
-            }
             val prev = base
             if (prev == null) {
                 if (size.width > 0 && size.height > 0) base = intArrayOf(size.width, size.height)
             } else if (aspectShift(prev[0], prev[1], size.width, size.height)) {
-                Log.i("MikaRegion", "rotated ${prev[0]}x${prev[1]} -> ${size.width}x${size.height}, cancel")
                 finish(onRotated)
             }
         }.semantics { contentDescription = RegionCopy.frozen; role = Role.Image },

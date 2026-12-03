@@ -114,8 +114,7 @@ internal fun CapsuleController.openWindows(service: ScreenAccessibility): Overla
     // 新加的面板窗口先藏起来:没在说话时它不该在屏幕上留任何东西
     syncPanelWindow()
     for (it in listOf(ball, cardW)) it.onResize(::place)
-    ball.onTouch { e ->
-        if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) Log.i(TAG, "ball-down ${e.rawX},${e.rawY}")
+    ball.onTouch {
         // Replacing the half-circle on ACTION_DOWN would turn the same touch into a full-ball click.
         if (!edgeHidden) wake()
     }

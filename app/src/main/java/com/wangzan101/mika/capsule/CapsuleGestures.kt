@@ -18,7 +18,6 @@ import com.wangzan101.mika.capsule.CapsuleController.Companion.TAG
  * 从扇形「说话」开始、还在听时马上发出;扇形开着时收起;能出扇形时马上展开扇形,有急事、App 已交到你手上时照旧直接展开卡片。
  */
 internal fun CapsuleController.tapCapsule() {
-    Log.i(TAG, "ball-tap capturing=$capturing")
     val n = note
     clearNote()
     if (n != null) {

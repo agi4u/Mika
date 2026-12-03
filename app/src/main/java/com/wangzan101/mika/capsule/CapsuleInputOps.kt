@@ -1,6 +1,5 @@
 package com.wangzan101.mika.capsule
 
-import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import com.wangzan101.mika.R
@@ -25,7 +24,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import com.wangzan101.mika.capsule.CapsuleController.Companion.IME_GONE_MS
-import com.wangzan101.mika.capsule.CapsuleController.Companion.TAG
 import com.wangzan101.mika.capsule.CapsuleController.Companion.IME_POLL_MS
 
 // 胶囊:输入框、发送与截屏附图
@@ -138,7 +136,6 @@ internal fun CapsuleController.deliver(c: CardView, kind: CardInputKind, shot: C
  * 扇形的「问这一屏」给了 [into]:就是那张聊天卡片(有任务在进行时是新对话,见 [launchTarget]),不再按 [CapsuleCards.of] 挑。
  */
 internal fun CapsuleController.previewScreen(into: CardView.Chat? = null) {
-    Log.i(TAG, "gesture=double-tap-screen")
     val v = view ?: return
     if (capturing) return
     scope.launch {
@@ -160,7 +157,6 @@ internal fun CapsuleController.previewScreen(into: CardView.Chat? = null) {
 
 /** 卡片里的截屏按钮:截下来挂在输入框上面,补不补一句都行。 */
 internal fun CapsuleController.captureForCard() {
-    Log.i(TAG, "gesture=camera-click")
     if (capturing) return
     scope.launch {
         val shot = captureScreen() ?: return@launch
