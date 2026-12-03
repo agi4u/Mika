@@ -244,14 +244,11 @@ class OverlayHost internal constructor(private val service: ScreenAccessibility)
     suspend fun <T> passInjectedGesturesThrough(block: suspend () -> T): T = injectedGestures.passThrough(block)
 
     /**
-     * 把此刻所有浮层藏起来,返回恢复动作。区域截图在截屏前调用,避免把球、卡片、键盘以外的自己的条也截进去。
+     * 把此刻所有浮层临时藏起来,返回恢复动作。区域截图在截屏前调用,避免把球、卡片、键盘以外的自己的条也截进去。
+     * 临时隐藏和窗口主人自己的显隐分开叠加(见 [OverlayWindow.setVisible]):藏着期间主人照样改显隐,恢复时只撤掉临时隐藏。
      * 之后新加的窗口(冻结帧)不在这份名单里,不会被一起藏住。
      */
-    internal fun conceal(): OverlayConceal {
-        val prev = windows.toList().map { it to it.shown }
-        windows.toList().forEach { it.setVisible(false) }
-        return OverlayConceal(prev)
-    }
+    internal fun conceal(): OverlayConceal = OverlayConceal(windows.map { it.show })
 
     /** 等藏起来的那一帧交给合成器。没有窗口时也空等两帧,给输入法让开的时间。 */
     internal suspend fun awaitFrames() {
@@ -281,14 +278,40 @@ class OverlayHost internal constructor(private val service: ScreenAccessibility)
     }
 }
 
-/** 一次 [OverlayHost.conceal]:把当时可见的浮层按原样放回来。重复调用只有第一次生效。 */
-internal class OverlayConceal(private val prev: List<Pair<OverlayWindow, Boolean>>) {
+/**
+ * 一个浮层窗口的显隐:窗口主人要不要显示([want])和宿主的临时隐藏([setConcealed])分开记,
+ * 实际可见 = 主人要显示 && 没在临时隐藏。临时隐藏期间主人改的显隐照样记下,撤掉临时隐藏后按主人最新的意思显示。
+ */
+internal class OverlayShow(private val apply: (visible: Boolean) -> Unit) {
+    var wanted = true
+        private set
+    var concealed = false
+        private set
+    val visible: Boolean get() = wanted && !concealed
+
+    fun want(visible: Boolean) {
+        wanted = visible
+        apply(this.visible)
+    }
+
+    fun setConcealed(concealed: Boolean) {
+        this.concealed = concealed
+        apply(visible)
+    }
+}
+
+/** 一次 [OverlayHost.conceal]:立刻临时藏起名单里的窗口;[restore] 只撤掉这层临时隐藏,重复调用只有第一次生效。 */
+internal class OverlayConceal(private val targets: List<OverlayShow>) {
     private var restored = false
+
+    init {
+        targets.forEach { it.setConcealed(true) }
+    }
 
     fun restore() {
         if (restored) return
         restored = true
-        prev.forEach { (window, visible) -> if (window.isOpen) window.setVisible(visible) }
+        targets.forEach { it.setConcealed(false) }
     }
 }
 
@@ -303,9 +326,13 @@ class OverlayWindow internal constructor(
     var isOpen = true
         private set
 
-    /** 调用方上次要求显示还是藏起。和 [setVisible] 一起变,conceal 靠它恢复。 */
-    internal var shown: Boolean = true
-        private set
+    /** 主人的显隐([setVisible])和宿主的临时隐藏([OverlayHost.conceal])叠在一起决定实际可见。 */
+    internal val show = OverlayShow { visible ->
+        if (isOpen) {
+            if (!visible && frame.visibility == View.VISIBLE) hiddenAt = SystemClock.uptimeMillis()
+            frame.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+        }
+    }
 
     /** 窗口此刻的宽高(像素);还没排版时为 0。 */
     val width: Int get() = frame.width
@@ -391,9 +418,7 @@ class OverlayWindow internal constructor(
      */
     fun setVisible(visible: Boolean) {
         if (!isOpen) return
-        if (!visible && frame.visibility == View.VISIBLE) hiddenAt = SystemClock.uptimeMillis()
-        shown = visible
-        frame.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+        show.want(visible)
     }
 
     /** 窗口此刻显示着:还没拆掉,也没被 [setVisible] 藏起来。 */
