@@ -5,21 +5,13 @@ package com.wangzan101.mika.capsule
 
 import com.wangzan101.mika.R
 import com.wangzan101.mika.i18n.tr
-import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.runtime.rememberUpdatedState
-import com.wangzan101.mika.capsule.region.CameraPress
+import com.wangzan101.mika.capsule.region.pressOrHold
 import com.wangzan101.mika.capsule.region.RegionCopy
-import kotlin.math.hypot
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -102,46 +94,7 @@ private fun CameraKey(onClick: () -> Unit, onRegion: () -> Unit) {
     val view = LocalView.current
     Box(
         Modifier.testTag("capsule-camera").size(38.dp).clip(MikaShapes.Pill).background(c.ink.copy(alpha = 0.05f))
-            .pointerInput(Unit) {
-                val slop = viewConfiguration.touchSlop
-                val timeout = viewConfiguration.longPressTimeoutMillis
-                coroutineScope {
-                    val scope = this
-                    awaitEachGesture {
-                        val down = awaitFirstDown()
-                        val press = CameraPress(slop)
-                        press.down()
-                        val job = scope.launch {
-                            delay(timeout)
-                            if (press.longPress()) {
-                                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                                region.value()
-                            }
-                        }
-                        down.consume()
-                        try {
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                change.consume()
-                                val dist = hypot(
-                                    (change.position.x - down.position.x).toDouble(),
-                                    (change.position.y - down.position.y).toDouble(),
-                                ).toFloat()
-                                press.move(dist)
-                                if (!change.pressed) {
-                                    val release = press.up()
-                                    job.cancel()
-                                    if (release == CameraPress.Release.Click) click.value()
-                                    break
-                                }
-                            }
-                        } finally {
-                            job.cancel()
-                        }
-                    }
-                }
-            }
+            .pressOrHold(view, onClick = { click.value() }, onLongPress = { region.value() })
             .semantics {
                 role = Role.Button
                 contentDescription = ScreenCopy.CAMERA

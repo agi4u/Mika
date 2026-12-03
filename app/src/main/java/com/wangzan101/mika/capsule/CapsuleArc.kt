@@ -14,16 +14,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import android.view.HapticFeedbackConstants
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import com.wangzan101.mika.capsule.region.CameraPress
+import com.wangzan101.mika.capsule.region.pressOrHold
 import com.wangzan101.mika.capsule.region.RegionCopy
 import androidx.compose.ui.semantics.onLongClick
-import kotlin.math.hypot
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -219,47 +212,8 @@ private fun ArcEntry(
                 traversalIndex = order.toFloat()
             }
             .then(
-                if (onRegion != null) Modifier.pointerInput(Unit) {
-                    val slop = viewConfiguration.touchSlop
-                    val timeout = viewConfiguration.longPressTimeoutMillis
-                    coroutineScope {
-                        val scope = this
-                        awaitEachGesture {
-                            val down = awaitFirstDown()
-                            val press = CameraPress(slop)
-                            press.down()
-                            val job = scope.launch {
-                                delay(timeout)
-                                if (press.longPress()) {
-                                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                                    longClick.value?.invoke()
-                                }
-                            }
-                            down.consume()
-                            try {
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                    change.consume()
-                                    val dist = hypot(
-                                        (change.position.x - down.position.x).toDouble(),
-                                        (change.position.y - down.position.y).toDouble(),
-                                    ).toFloat()
-                                    press.move(dist)
-                                    if (!change.pressed) {
-                                        val release = press.up()
-                                        job.cancel()
-                                        // 长按已在到点时开始;松手只在仍是短按时才算点击。这一串触摸都由这一行吃掉,不会点穿到下面的 App
-                                        if (release == CameraPress.Release.Click) click.value()
-                                        break
-                                    }
-                                }
-                            } finally {
-                                job.cancel()
-                            }
-                        }
-                    }
-                } else Modifier.clickable(remember { MutableInteractionSource() }, indication = null, onClick = { click.value() })
+                if (onRegion != null) Modifier.pressOrHold(view, onClick = { click.value() }, onLongPress = { longClick.value?.invoke() })
+                else Modifier.clickable(remember { MutableInteractionSource() }, indication = null, onClick = { click.value() })
             ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(LABEL_GAP),
